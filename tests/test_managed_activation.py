@@ -74,6 +74,8 @@ class GuardedActivationTest(TestCase):
         self.place = self.enterContext(patch.object(activation.system, 'verify_parent', return_value='guard'))
         self.ready = self.enterContext(patch.object(activation, '_socket_ready',
                                         side_effect=lambda path, *args: self.trace.append(('ready', Path(path).stem))))
+        self.enterContext(patch.object(activation.retirement, 'capture'))
+        self.retain = self.enterContext(patch.object(activation.retirement, 'retain'))
         self.draft = self.enterContext(patch.object(activation.managed_drafts, 'draft', side_effect=create_draft))
         self.apply = self.enterContext(patch.object(activation.managed_registration, 'apply', side_effect=apply))
         self.enterContext(patch.object(activation.managed_drafts, 'guard', return_value={}))
@@ -94,6 +96,7 @@ class GuardedActivationTest(TestCase):
         self.assertFalse(result['workload_requested'])
         self.start.assert_not_called()
         self.apply.assert_not_called()
+        self.retain.assert_not_called()
 
     def test_one_durable_apply_and_entitled_endpoints_before_caller_admission(self):
         result = activation.activate(self.plan)
@@ -107,6 +110,7 @@ class GuardedActivationTest(TestCase):
         _, parent = self.trace[1]
         self.assertEqual(parent['control_group'], '/approved.slice/' + result['units'][0])
         self.apply.assert_called_once()
+        self.retain.assert_called_once()
         self.assertTrue(self.apply.call_args.kwargs['provision'])
         holder = self.trace[3]
         self.assertTrue(any('commission space/registration/workeros-setup.json:' in prop for prop in holder[4]))
@@ -120,6 +124,13 @@ class GuardedActivationTest(TestCase):
         self.assertEqual(self.start.call_count, 1)
         self.apply.assert_not_called()
         self.stop.assert_called_once()
+
+    def test_rotation_uses_exact_source_pins_in_existing_apply(self):
+        source = {'revision': 'r0', 'managed_setup_sha256': '1' * 64,
+                  'launch_executor_sha256': '2' * 64, 'launch_client_sha256': '3' * 64}
+        self.plan['draft']['rotate_from'] = source
+        self.assertEqual(activation.activate(self.plan)['status'], 'configured')
+        self.assertEqual(self.draft.call_args.args[0]['rotate_from'], source)
 
     def test_interrupted_after_apply_preserves_effect_and_admission_refusal(self):
         self.ready.side_effect = KeyboardInterrupt()

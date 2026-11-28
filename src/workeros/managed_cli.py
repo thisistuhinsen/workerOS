@@ -396,6 +396,8 @@ def _commission_document(argv, *, acl_registrations):
                             help='provision absent protected registrations from one approved administrator bundle')
     registered.add_argument('--activate-guarded', action='store_true',
                             help='apply and activate finite guarded endpoints from one approved host plan')
+    registered.add_argument('--reconcile-guarded', action='store_true',
+                            help='reconcile exact orphan sockets from the previous approved host plan')
     args = parser.parse_args(argv)
     try:
         raw = sys.stdin.buffer.read(_LIMIT + 1)
@@ -408,12 +410,13 @@ def _commission_document(argv, *, acl_registrations):
         result = roles_cli._commission_result('refused', 'not_attempted', code='input_unavailable')
     else:
         try:
-            if args.activate_guarded:
-                from .managed_activation import activate
+            if args.activate_guarded or args.reconcile_guarded:
+                from . import managed_activation
 
                 if acl_registrations is not None:
                     raise roles_cli.Refusal('managed_registration_requires_appointments_without_file_acls')
-                result = activate(decode_policy(data), preview=args.preview)
+                operation = managed_activation.reconcile if args.reconcile_guarded else managed_activation.activate
+                result = operation(decode_policy(data), preview=args.preview)
             elif args.registered_managed or args.provision_managed:
                 from . import managed_registration
                 if acl_registrations is not None:
@@ -435,7 +438,7 @@ def _commission_document(argv, *, acl_registrations):
             result = roles_cli._commission_result('refused', 'not_attempted', code='invalid_profile')
     if 'next_action' in result:
         print(json.dumps(result, separators=(',', ':'), sort_keys=True))
-        return 0 if result['status'] in ('configured', 'preview') else 1
+        return 0 if result['status'] in ('configured', 'preview', 'reconciled') else 1
     if result['status'] == 'file_acl_verified':
         result['next_action'] = ('Use managed profile-status to check this revision or '
                                  'managed revoke-profile to remove its ACLs before expiry or uninstall.')

@@ -85,11 +85,12 @@ an existing, active systemd slice that the administrator has approved for
 this workflow. The four appointed identities, protected executable and
 original, and owner-protected socket and journal directories from the
 preparation above also need to exist. The command neither appoints users
-nor changes the permissions on those objects. For the metered option,
-the guard's delegated service domain must already have CPU and memory
-accounting available to its children. Choose `metered=0` for an explicitly
-approved unmetered workflow. If the selected meter is unavailable, apply
-stops before recording the grant.
+nor changes the permissions on those objects. Before a metered apply can
+record the grant, the guard verifies memory delegation in the exact service
+domain's `cgroup.subtree_control`. It reads CPU, current memory and peak
+memory in the empty worker leaf before releasing a worker. Apply alone
+contains no worker measurement. Choose `metered=0` for an explicitly
+approved unmetered workflow.
 
 Build the administrator's draft from the approved identities, scopes and
 exact wheel and executable digests, following the draft fields in
@@ -203,6 +204,36 @@ activation is incomplete. Do not infer that work launched or that cleanup
 completed from the apply receipt. A changed service incarnation needs a
 new approved revision. See the remaining sections for the individual
 service commands, evidence and disposal controls.
+
+### End an activation and keep its history
+
+Reconcile each admitted request ID and durably revoke the old revision
+before a planned stop. Wait for the finite activation to end, or stop only
+the exact units from the apply receipt. Managed units first signal the
+listener process so its stock endpoint context can close and remove the
+owned socket. An early stop or vanished unit does not establish a worker's
+effect, reap or accounting. Keep an unresolved attempt unknown.
+
+If a pathname remains after an early stop, use the same approved plan
+with `apply-profile --reconcile-guarded`. It requires the recorded original
+activation and exact pinned unit/cgroup scope to be gone, and refuses a
+changed or listening endpoint. The command can remove an exact orphan in
+an administrator-owned endpoint directory. It retains orphan paths where
+an appointed non-administrator owner can still replace the entry. Retain
+the journals and use the existing `serve-launch --history` and
+`launch-status --revision` path for the original ID.
+
+```sh
+"$wos" managed apply-profile --reconcile-guarded --preview < "$p/approved-host.json"
+"$wos" managed apply-profile --reconcile-guarded < "$p/approved-host.json"
+```
+
+For a successor activation use a fresh dedicated commissioning directory,
+include the previous revoked revision and registration digests in
+`draft.rotate_from`, and choose fresh protected paths for any retained
+owner sockets. Guarded apply uses the
+[same protected registration rotation](host-preflight.md#prepare-a-guarded-commissioning-bundle).
+The successor has a new guard pin only for its new approved revision.
 
 ## Pin the guard manually for deployment diagnostics
 

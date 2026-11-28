@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import signal
 import socket
 import stat
 import struct
@@ -17,6 +18,8 @@ from time import monotonic_ns, sleep
 from uuid import uuid4
 
 from . import managed_cli, managed_drafts, managed_registration, managed_system_bus as system, roles_cli
+from . import managed_activation_retirement as retirement
+from .managed_bootstrap import setup_clock_id
 from .managed_executor import OwnedRuntimePlatformRefusal, _require_owned_bwrap_platform
 from .managed_guard_server import _commissioning_path
 from .managed_service_parent import _DIR, _directory_for, _identity, PlacementRefusal, ServiceParent
@@ -27,9 +30,19 @@ from .verify_install import VerificationError, verify_install
 _SYSTEMD_RUN = '/usr/bin/systemd-run'
 _SYSTEMCTL = '/usr/bin/systemctl'
 _SLICE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,232}\.slice\Z')
-_ENDPOINT = 'from workeros.managed_cli import main; raise SystemExit(main())'
+_ENDPOINT = 'from workeros.managed_activation import serve_endpoint; raise SystemExit(serve_endpoint())'
 _SECONDS = 1_000_000_000
 _CREDENTIALS = struct.Struct('3i')
+
+
+def serve_endpoint():
+    # Systemd signals only the owned main process first. Python then unwinds
+    # the listener context, which can remove the exact inode it bound.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        return managed_cli.main()
+    except KeyboardInterrupt:
+        return 0
 
 
 def _remaining(deadline):
@@ -88,6 +101,7 @@ def _start(units, tag, name, slice_name, account, deadline, command, *, properti
     unit = f'workeros-commission-{tag}-{name}.service'
     seconds = int(_remaining(deadline)) + 1
     options = (f'Slice={slice_name}', 'Restart=no', 'TimeoutStopSec=5s',
+               'KillSignal=SIGINT', 'KillMode=mixed',
                f'RuntimeMaxSec={seconds}s', *properties)
     cut = min(deadline, monotonic_ns() + 5 * _SECONDS)
     # Keep the finite unit's name even if submission is interrupted or its reply is lost.
@@ -142,9 +156,9 @@ def _socket_ready(path, account, unit, expected, deadline):
         # Connecting sends no protocol bytes, creates no ticket and reserves no run.
         if _unit(unit, cut) != expected:
             raise PermissionError('guarded_activation_endpoint_incarnation_changed')
-        return True
+        return [info.st_dev, info.st_ino, info.st_uid]
 
-    _until(check, cut)
+    return _until(check, cut)
 
 
 def _open_file(directory, name):
@@ -161,7 +175,7 @@ def _write_registration(directory, name, value, gid):
         output.write(roles_cli._canonical(value))
 
 
-def _commissioning_directory(path, gid, held):
+def _commissioning_directory(path, gid, held, *, previous=False):
     _commissioning_path(path)
     fd = os.open('/', _DIR)
     held.callback(os.close, fd)
@@ -176,7 +190,7 @@ def _commissioning_directory(path, gid, held):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError as exc:
         raise roles_cli.Refusal('guarded_activation_busy') from exc
-    if os.path.lexists(Path(path) / 'registration'):
+    if not previous and os.path.lexists(Path(path) / 'registration'):
         raise roles_cli.Refusal('guarded_activation_registration_already_present')
 
 
@@ -197,7 +211,7 @@ def _validate(plan):
     managed_drafts.check_fields(spec)
     if (type(slice_name) is not str or _SLICE.fullmatch(slice_name) is None
             or slice_name in ('system.slice', 'user.slice', 'machine.slice')
-            or 'parent' in spec['service'] or 'rotate_from' in spec or 'holder' not in spec):
+            or 'parent' in spec['service'] or 'holder' not in spec):
         raise roles_cli.Refusal('guarded_activation_plan_invalid')
     service = ServiceBundle(**spec['service'])
     originals = plan['originals']
@@ -232,6 +246,35 @@ def _validate(plan):
     if len(set(endpoints)) != len(endpoints) or any(os.path.lexists(_path(path)) for path in endpoints):
         raise roles_cli.Refusal('guarded_activation_endpoint_in_use')
     return spec, service, originals, accounts
+
+
+def reconcile(plan, *, preview=False):
+    """Reconcile an exact earlier activation after its entire scope is gone."""
+    managed_registration._require_administrator()
+    _fields = roles_cli._fields
+    _fields(plan, ('version', 'draft', 'commissioning_directory', 'guard_journal', 'slice', 'originals'))
+    spec = plan['draft']
+    profile, revision = roles_cli._name(spec['profile']), roles_cli._name(spec['revision'])
+    directory = plan['commissioning_directory']
+    with ExitStack() as held:
+        _commissioning_directory(directory, _account(spec['authority_uid']).pw_gid, held, previous=True)
+        seal = retirement.read(directory)
+        _fields(seal, ('version', 'clock', 'plan', 'pins', 'scope', 'endpoints'))
+        with roles_cli._store(create=False) as store:
+            prior = roles_cli._commission_status_store(store, profile, revision)
+        if (type(seal['version']) is not int or seal['version'] != 1 or seal['clock'] != setup_clock_id()
+                or seal['plan'] != managed_registration._fingerprint(plan)
+                or not isinstance(seal['endpoints'], list) or len(seal['endpoints']) not in (3, 4)
+                or seal['pins'] != prior.get('managed_registration_pins')):
+            raise roles_cli.Refusal('guarded_activation_retirement_binding_unverified')
+        removed, retained = retirement.reconcile(ServiceParent(**seal['scope']), seal['endpoints'], preview=preview)
+    return {'status': 'preview' if preview else 'reconciled', 'effect': 'removed' if removed else 'not_attempted',
+            'profile': profile, 'revision': revision, 'profile_status': prior['status'],
+            'activation': 'endpoint_retirement_verified',
+            'removed_sockets': removed, 'retained_owner_sockets': retained, 'workload_requested': False,
+            'next_action': ('Use the same request ID and explicit old revision for archived history. '
+                            'For new launch authority, apply an approved revision using protected rotation '
+                            'and fresh endpoint paths for any retained owner sockets.')}
 
 
 def activate(plan, *, preview=False):
@@ -295,12 +338,18 @@ def activate(plan, *, preview=False):
             bindings = tuple(_open_file(registration, name) for name in ('setup', 'executor'))
             dependency = (f'BindsTo={guard_unit}', f'After={guard_unit}')
             reusable = ('--commissioned', workflow, '--reuse-until-ns', str(deadline))
+            endpoints = []
+
+            def ready(path, principal, name, pin):
+                observed = _socket_ready(path, principal, name, pin, deadline)
+                cut = min(deadline, monotonic_ns() + 5 * _SECONDS)
+                endpoints.append(retirement.capture(path, observed, name, pin[0], supplied, cut))
 
             phase = 'holder'
             streams = tuple(value for slot, path in originals.items() for value in (f'--original-{slot}', path))
             unit, identity = _start(units, tag, 'holder', slice_name, holder, deadline,
                                     ('serve-holder', *reusable, *streams), properties=(*bindings, *dependency))
-            _socket_ready(spec['holder']['socket'], holder, unit, identity, deadline)
+            ready(spec['holder']['socket'], holder, unit, identity)
             if observer is not None:
                 phase = 'observer'
                 witness = accounts['witness']
@@ -308,14 +357,15 @@ def activate(plan, *, preview=False):
                     units, tag, 'witness', slice_name, witness, deadline,
                     ('serve-witness', *reusable, '--observed-output', originals['stdout']),
                     properties=(*bindings, *dependency))
-                _socket_ready(observer['socket'], witness, unit, identity, deadline)
+                ready(observer['socket'], witness, unit, identity)
             phase = 'guard_listener'
-            _socket_ready(spec['authority_socket'], guard, guard_unit, guard_identity, deadline)
+            ready(spec['authority_socket'], guard, guard_unit, guard_identity)
             phase = 'caller_listener'
             caller = accounts['launcher']
             unit, identity = _start(units, tag, 'launcher', slice_name, caller, deadline,
                                     ('serve-launch', *reusable), properties=dependency)
-            _socket_ready(spec['client_socket'], caller, unit, identity, deadline)
+            ready(spec['client_socket'], caller, unit, identity)
+            retirement.retain(directory, plan=plan, status=status, scope=supplied, endpoints=endpoints)
         except (OSError, ValueError, RecordError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
             code = str(exc) if isinstance(exc, (roles_cli.Refusal, PlacementRefusal)) else (
                 f'guarded_activation_{phase}_unconfirmed')

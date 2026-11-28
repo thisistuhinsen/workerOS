@@ -1,6 +1,6 @@
 """Bounded readback from the local systemd manager."""
 from contextlib import ExitStack, contextmanager
-from ctypes import (CDLL, POINTER, byref, c_char, c_char_p, c_int, c_size_t, c_uint32, c_uint64,
+from ctypes import (CDLL, POINTER, Structure, byref, c_char, c_char_p, c_int, c_size_t, c_uint32, c_uint64,
                     c_void_p, string_at)
 import os
 from select import poll
@@ -19,6 +19,11 @@ _UNIT = b'org.freedesktop.systemd1.Unit'
 _SLICE = b'org.freedesktop.systemd1.Slice'
 _WORKER = b'org.freedesktop.systemd1.Service'
 _UNIT_PATH = b'/org/freedesktop/systemd1/unit/'
+_NO_SUCH_UNIT = b'org.freedesktop.systemd1.NoSuchUnit'
+
+
+class _BusError(Structure):
+    _fields_ = (('name', c_char_p), ('message', c_char_p), ('_need_free', c_int))
 
 
 def _check(result):
@@ -43,6 +48,7 @@ def _library():
         'sd_bus_message_read_basic': (c_int, (c_void_p, c_char, c_void_p)),
         'sd_bus_message_unref': (c_void_p, (c_void_p,)),
         'sd_bus_call': (c_int, (c_void_p, c_void_p, c_uint64, c_void_p, pointer)),
+        'sd_bus_error_free': (None, (POINTER(_BusError),)),
     }
     for name, (result, args) in signatures.items():
         function = getattr(library, name)
@@ -83,13 +89,18 @@ class _Bus:
             raise OSError('system bus reply was incomplete')
         return field.value
 
-    def call(self, message, deadline_ns, *, response, variant=False):
+    def call(self, message, deadline_ns, *, response, variant=False, absent_error=None):
         remaining = (deadline_ns - monotonic_ns()) // 1000
         if remaining <= 0:
             raise TimeoutError()
         reply = c_void_p()
-        _check(self.lib.sd_bus_call(self.handle, message, remaining, None, byref(reply)))
+        error = _BusError()
         try:
+            result = self.lib.sd_bus_call(self.handle, message, remaining,
+                                          byref(error) if absent_error else None, byref(reply))
+            if result < 0 and absent_error and error.name == absent_error:
+                return None
+            _check(result)
             if variant and self.lib.sd_bus_message_enter_container(reply, b'v', response) != 1:
                 raise OSError('system bus reply has the wrong property type')
             value = self._read(reply, response)
@@ -98,6 +109,8 @@ class _Bus:
             return value
         finally:
             self.lib.sd_bus_message_unref(reply)
+            if absent_error:
+                self.lib.sd_bus_error_free(byref(error))
 
     def manager(self, deadline_ns):
         with self.message(b'GetNameOwner') as message:
@@ -112,10 +125,13 @@ class _Bus:
                     raise PermissionError('system service manager identity mismatch')
         return owner
 
-    def unit(self, owner, name, deadline_ns):
+    def unit(self, owner, name, deadline_ns, *, allow_missing=False):
         with self.message(b'GetUnit', destination=owner, path=_MANAGER_PATH, interface=_MANAGER) as message:
             self.append(message, name)
-            path = self.call(message, deadline_ns, response=b'o')
+            path = self.call(message, deadline_ns, response=b'o',
+                             absent_error=_NO_SUCH_UNIT if allow_missing else None)
+        if path is None and allow_missing:
+            return None
         if not path.startswith(_UNIT_PATH):
             raise OSError('system manager unit path mismatch')
         return path
