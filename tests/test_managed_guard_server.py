@@ -108,6 +108,63 @@ class GuardManagerTest(TestCase):
             self.assertEqual((reply['operation'], reply['nonce']), (request['operation'], request['nonce']))
             return reply['result']
 
+    def test_reusable_guard_requires_durable_retirement_before_second_key(self):
+        second = '7' * 64
+        next_request = self.request('arm_service')
+        unit = f'workeros-{second}.service'
+        next_request['invocation']['plan']['invocation_key'] = second
+        next_request['service'] = {**self.service, 'unit': unit, 'leaf': self.parent.control_group + '/' + unit}
+        resume = Event()
+        self.addCleanup(resume.set)
+        manager = server.GuardedManager(self.enrollment, self.store, self.current, role_store_lock=self.lock_pin,
+                                        reusable_until_ns=self.invocation.service_window.cleanup_until_ns,
+                                        parent_invocation='pinned-manager')
+        self.addCleanup(manager.close)
+        manager._worker = self.enterContext(ThreadPoolExecutor(max_workers=1))
+        releases = []
+
+        def open_leaf(invocation, _scope, _unit):
+            identity = CgroupIdentity(7, 18 + len(releases), 9)
+            native = Mock(armed_ns=monotonic_ns())
+
+            def release(_scope, *, deadline_ns, approval, on_released):
+                with approval():
+                    sent = monotonic_ns()
+                    on_released(sent)
+                    releases.append(invocation.plan.invocation_key)
+                if not resume.wait(1):
+                    raise TimeoutError('test fixture did not settle')
+                done = monotonic_ns()
+                native.retire.return_value = LeafObservation(
+                    invocation.plan.invocation_key, 'clock', identity, sent, done, 'exited', 0, done + 1, None,
+                    None, 'empty_observed_before_cutoff', done + 2,
+                    reaped_process=ServiceProcessIdentity(42, 10, 11),
+                )
+
+            native.release_approved_child.side_effect = release
+            return identity, native
+
+        self.placement.side_effect = open_leaf
+        armed = self.exchange(self.request('arm_service'), manager=manager)
+        self.exchange(self.request('submit_service', arm=armed['arm'], ticket_sha256=armed['approval']['ticket_sha256']),
+                      manager=manager)
+        try:
+            self.assertIsNone(self.exchange(next_request, manager=manager))
+        finally:
+            resume.set()
+        self.assertTrue(manager._retirement.result(timeout=1))
+        self.assertIsNone(self.exchange(self.request('arm_service'), manager=manager))
+        next_arm = self.exchange(next_request, manager=manager)
+        self.assertNotEqual(armed['arm']['leaf'], next_arm['arm']['leaf'])
+        self.exchange({**next_request, 'operation': 'submit_service', 'arm': next_arm['arm'],
+                       'ticket_sha256': next_arm['approval']['ticket_sha256']}, manager=manager)
+        self.assertTrue(manager._retirement.result(timeout=1))
+        self.assertEqual(releases, [self.key, second])
+        for request in (self.request('read_service'), {**next_request, 'operation': 'read_service'}):
+            self.assertEqual(self.exchange(request, manager=manager)['observation']['status'], 'terminal')
+        self.assertTrue(all(call.kwargs == {'invocation_id': 'pinned-manager'}
+                            for call in self.manager_placement.call_args_list))
+
     def test_arm_submit_same_key_terminal_and_lost_reply_do_not_replay(self):
         self.assertEqual(self.exchange(self.request('read_service'))['observation']['status'], 'not_started')
         armed = self.exchange(self.request('arm_service'))

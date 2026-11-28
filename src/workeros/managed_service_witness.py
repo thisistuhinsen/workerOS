@@ -40,31 +40,42 @@ def _read_only_counter(fd, path, leaf):
         raise ValueError('service_witness_counter_unbound')
 
 
-def _effect(fd, original, deadline_ns):
-    digest = sha256()
+def _output(fd, original, deadline_ns, prefix_bytes=None):
+    prefix, suffix = sha256(), sha256()
     before = _check(fd, Identity(original.device, original.inode), (os.O_RDONLY,))
     if before.owner_uid != original.owner_uid:
         raise ValueError('service_witness_original_owner_changed')
     info = os.fstat(fd)
+    boundary = info.st_size if prefix_bytes is None else prefix_bytes
+    if not 0 <= boundary <= info.st_size:
+        raise ValueError('service_witness_original_changed')
     position = 0
     while position < info.st_size:
         if monotonic_ns() >= deadline_ns:
             raise TimeoutError('service_witness_deadline_elapsed')
-        block = os.pread(fd, min(65_536, info.st_size - position), position)
+        end = boundary if position < boundary else info.st_size
+        block = os.pread(fd, min(65_536, end - position), position)
         if not block:
             raise ValueError('service_witness_original_changed')
-        digest.update(block)
+        (prefix if position < boundary else suffix).update(block)
         position += len(block)
     updated = os.fstat(fd)
     if (info.st_size, info.st_mtime_ns, info.st_ctime_ns) != (
             updated.st_size, updated.st_mtime_ns, updated.st_ctime_ns):
         raise ValueError('service_witness_original_changed')
-    return digest.hexdigest()
+    return info.st_size, prefix.hexdigest(), suffix.hexdigest()
+
+
+def _appended_effect(fd, original, deadline_ns, size_before, prefix_before):
+    size_after, prefix_after, appended = _output(fd, original, deadline_ns, size_before)
+    if size_after <= size_before or prefix_after != prefix_before:
+        raise ValueError('service_witness_append_unverified')
+    return appended
 
 
 def observe_effect_cleanup(invocation, scope, manager_run_id, *, pid, pidfd, leaf_fd, procs_fd, events_fd,
                            output_fd, source, endpoint, expected_effect_sha256, ready=None, empty_ready=None,
-                           expected_process=None, expected_leaf=None):
+                           expected_process=None, expected_leaf=None, append=False):
     """Hold the exact live sandbox, leaf, and approved output through retirement.
 
     Transfer the witness's five preheld read-only descriptors to this call;
@@ -110,7 +121,8 @@ def observe_effect_cleanup(invocation, scope, manager_run_id, *, pid, pidfd, lea
             raise ValueError('service_witness_attempt_unbound')
         waiter = poll()
         waiter.register(pidfd, POLLIN)
-        if _effect(output_fd, output, deadline) == expected_effect_sha256 or waiter.poll(0):
+        original_size, original_digest, _ = _output(output_fd, output, deadline)
+        if (not append and original_digest == expected_effect_sha256) or waiter.poll(0):
             raise ValueError('service_witness_initial_state_unverified')
         live = monotonic_ns()
         if live >= invocation.service_window.active_until_ns:
@@ -133,7 +145,10 @@ def observe_effect_cleanup(invocation, scope, manager_run_id, *, pid, pidfd, lea
                 raise TimeoutError('service_witness_deadline_elapsed')
             sleep(min(remaining, 5_000_000) / 1_000_000_000)
         empty = monotonic_ns()
-        effect = _effect(output_fd, output, deadline)
+        if append:
+            effect = _appended_effect(output_fd, output, deadline, original_size, original_digest)
+        else:
+            _, effect, _ = _output(output_fd, output, deadline)
         if effect != expected_effect_sha256:
             raise ValueError('service_witness_effect_mismatch')
         observed = monotonic_ns()
@@ -158,14 +173,18 @@ def serve_witness_result(connection, record, *, deadline_ns, expires_ns):
     from .managed_cli import _TRUSTED_UID
     from .managed_service_client import _frame_read, _frame_write, _peer
 
-    if (type(record) is not _WitnessedService or record.uid != os.geteuid() or record.uid == _TRUSTED_UID
-            or record.uid == record.invocation.plan.principal_uid
-            or record.source == record.invocation.plan.authority
-            or connection.family != AF_UNIX or _peer(connection) != _TRUSTED_UID):
+    if connection.family != AF_UNIX or _peer(connection) != _TRUSTED_UID:
         raise PermissionError('service_witness_peer_untrusted')
     deadline = min(deadline_ns, expires_ns)
     request = _frame_read(connection, deadline / 1_000_000_000)
     _fields(request, ('version', 'operation', 'nonce', 'invocation'))
+    if type(record) is dict:
+        # Exact, authenticated lookup of a result held by this witness.
+        record = record.get(request['invocation']['plan']['invocation_key'])
+    if (type(record) is not _WitnessedService or record.uid != os.geteuid() or record.uid == _TRUSTED_UID
+            or record.uid == record.invocation.plan.principal_uid
+            or record.source == record.invocation.plan.authority):
+        raise PermissionError('service_witness_result_unavailable')
     allowed = asdict(record.invocation)
     if (type(request['version']) is not int or request['version'] != 1 or request['operation'] != 'read_result'
             or type(request['nonce']) is not str or re.fullmatch(r'[0-9a-f]{32}', request['nonce']) is None

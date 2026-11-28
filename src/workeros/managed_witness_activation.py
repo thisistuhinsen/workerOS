@@ -90,7 +90,7 @@ def _receive_handles(peer, deadline, held):
     return fds
 
 
-def serve_attempt(peer, enrollment, config, output_fd, output_owner, activation_ns, expires_ns):
+def serve_attempt(peer, enrollment, config, output_fd, output_owner, activation_ns, expires_ns, *, seen=None):
     if _peer(peer) != enrollment.caller_uid:
         raise PermissionError('service_witness_peer_untrusted')
     admission = activation_ns / 1_000_000_000
@@ -110,6 +110,11 @@ def serve_attempt(peer, enrollment, config, output_fd, output_owner, activation_
     if (not enrollment.matches(invocation, request['service'])
             or invocation.service_window.active_until_ns >= expires_ns):
         raise ValueError('service_witness_attempt_unbound')
+    if seen is not None:
+        key = invocation.plan.invocation_key
+        if key in seen or invocation.service_window.cleanup_until_ns > expires_ns:
+            raise ValueError('service_witness_attempt_unbound')
+        seen.add(key)
     process = ServiceProcessIdentity(**request['process'])
     leaf = CgroupIdentity(**request['leaf'])
     window = invocation.service_window
@@ -130,7 +135,7 @@ def serve_attempt(peer, enrollment, config, output_fd, output_owner, activation_
             source=config['source'], endpoint=config['socket'], expected_effect_sha256=config['expected_effect_sha256'],
             ready=lambda: respond('ready', window.active_until_ns),
             empty_ready=lambda: respond('captured', window.cleanup_until_ns), expected_process=process,
-            expected_leaf=leaf)
+            expected_leaf=leaf, **({'append': True} if config.get('effect_mode') == 'append' else {}))
     try:
         respond('closed', window.cleanup_until_ns)
     except OSError:
@@ -148,6 +153,7 @@ def main(argv):
                                      description='Observe one approved guarded run and serve its retained result.')
     parser.add_argument('--commissioned', required=True, metavar='WORKFLOW')
     parser.add_argument('--observed-output', metavar='ABSOLUTE_PATH')
+    parser.add_argument('--reuse-until-ns', type=int, help='hold separate results until the approved clock cut')
     args = parser.parse_args(argv)
     try:
         workflow = _name(args.commissioned)
@@ -173,12 +179,19 @@ def main(argv):
                 raise PermissionError('service_witness_identity_untrusted')
             verify_install(executor['wheel_path'], executor['wheel_sha256'])
             definition, clock, identity = _approved_identity(setup, executor, policy)
-            if output_fd is None:
-                output = next(item for item in scope.descriptors if item.slot == 'stdout')
+            output = next(item for item in scope.descriptors if item.slot == 'stdout')
+            lease = args.reuse_until_ns
+            if lease is not None and (args.observed_output is None or
+                                      not monotonic_ns() < lease <= definition.expires_ns):
+                raise ValueError('service_witness_reuse_unavailable')
+            if output_fd is None and lease is None:
                 output_fd = open_registered_original(args.observed_output, output, output_owner, observe=True)
             enrollment = GuardEnrollment(policy, scope, identity, clock, guard['uid'])
             activation = min(definition.expires_ns, monotonic_ns() + int(managed_cli._TIMEOUT * 1_000_000_000))
             with registered_listener(config['socket'], config['uid'], guard_uid=guard['uid']) as listener:
+                if lease is not None:
+                    _serve_reusable(listener, enrollment, config, output, args.observed_output, lease)
+                    return 0
                 result = None
                 while result is None:
                     listener.settimeout(_remaining(activation / 1_000_000_000))
@@ -201,6 +214,32 @@ def main(argv):
                         except (EOFError, OSError, ValueError, TypeError, KeyError):
                             continue
         return 0
-    except (EOFError, OSError, ValueError, TypeError, KeyError):
+    except (EOFError, OSError, ValueError, TypeError, KeyError, StopIteration):
         print('{"status":"unverified","code":"service_witness_unavailable"}')
         return 1
+
+
+def _serve_reusable(listener, enrollment, config, output, path, lease):
+    from .managed_cli import _TRUSTED_UID
+
+    records = {}
+    seen = set()
+    while monotonic_ns() < lease:
+        try:
+            listener.settimeout(_remaining(lease / 1_000_000_000))
+            peer, _ = listener.accept()
+        except TimeoutError:
+            break
+        with peer:
+            try:
+                uid = _peer(peer)
+                cut = min(lease, monotonic_ns() + int(managed_cli._TIMEOUT * 1_000_000_000))
+                if uid == enrollment.caller_uid:
+                    with ExitStack() as held:
+                        descriptor = open_registered_original(path, output, held, observe=True)
+                        result = serve_attempt(peer, enrollment, config, descriptor, held, cut, lease, seen=seen)
+                    records.setdefault(result.invocation.plan.invocation_key, result)
+                elif uid == _TRUSTED_UID:
+                    serve_witness_result(peer, records, deadline_ns=cut, expires_ns=lease)
+            except (EOFError, OSError, ValueError, TypeError, KeyError):
+                continue

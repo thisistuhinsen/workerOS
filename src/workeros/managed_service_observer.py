@@ -85,11 +85,13 @@ class _WitnessReadback:
 
 
 def validate_observer(config, policy, guard, limits):
-    _fields(config, ('source', 'socket', 'uid'), ('expected_effect_sha256', 'handoff'))
+    _fields(config, ('source', 'socket', 'uid'), ('expected_effect_sha256', 'handoff', 'effect_mode'))
     if (guard.get('enforcement') != GUARDED_SERVICE or limits is None or config['source'] == policy.authority
             or config['uid'] in (0, guard['uid'], policy.principal_uid) or config['socket'] == guard['socket']):
         raise ValueError('service_result_observer_not_independent')
     if 'handoff' in config and (config['handoff'] is not True or 'expected_effect_sha256' not in config):
+        raise ValueError('service_witness_registration_invalid')
+    if 'effect_mode' in config and (config['effect_mode'] != 'append' or config.get('handoff') is not True):
         raise ValueError('service_witness_registration_invalid')
     if 'expected_effect_sha256' in config:
         _digest(config['expected_effect_sha256'])

@@ -2,6 +2,7 @@
 
 from contextlib import chdir, redirect_stderr, redirect_stdout
 import errno
+from importlib.util import find_spec
 from io import BytesIO, StringIO, TextIOWrapper
 import json
 import os
@@ -182,6 +183,38 @@ class ResultExportTest(unittest.TestCase):
         self.assertEqual((invalid['code'], invalid['effect']), ('invalid_report_destination', 'not_attempted'))
         self.assertEqual((elevated['code'], elevated['effect']),
                          ('unprivileged_report_caller_required', 'not_attempted'))
+
+    def test_invalid_summary_retains_same_id_unknown_without_lookup(self):
+        from workeros import managed_service_client
+
+        revision = 'review-1'
+        selection = {'workflow': self.workflow, 'request_id': self.request_id, 'revision': revision}
+        cases = [(('--workflow', self.workflow, '--request-id', self.request_id, '--revision', revision,
+                   '--summary-id', 'invalid'), b''),
+                 (('--format', 'json'), json.dumps({'version': 1, **selection, 'summary_ids': None}).encode())]
+        if find_spec('yaml') is not None:
+            import yaml
+
+            cases.append((('--format', 'yaml'), yaml.safe_dump(
+                {'version': 1, **selection, 'summary_ids': ['invalid']}).encode()))
+        expected = {'version': 1, 'status': 'unknown', 'effect': 'unknown', 'code': 'invalid_service_request',
+                    'request_id': self.request_id, 'workflow': self.workflow,
+                    'next_action': {'operation': 'launch-status', **selection}}
+        with patch.object(managed_executor, '_registered_launch') as local, patch.object(
+                managed_service_client, 'request_service') as managed, patch.object(result_export, 'export_report') as export:
+            for arguments, document in cases:
+                with self.subTest(arguments=arguments):
+                    self.assertEqual(self.invoke(*arguments, document=document), (1, expected, ''))
+            for identifiers in ('invalid', ['invalid']):
+                result = managed_executor.registered_launch(**selection, readback=True, summary_ids=identifiers,
+                                                            report=self.directory / 'no.json')
+                self.assertEqual(result, expected)
+            launch = managed_executor.registered_launch(self.request_id, workflow=self.workflow, summary_ids=['invalid'])
+            self.assertEqual((launch['status'], launch['effect'], launch['code']),
+                             ('refused', 'not_attempted', 'invalid_service_request'))
+            local.assert_not_called()
+            managed.assert_not_called()
+            export.assert_not_called()
 
     def test_invalid_arguments_use_versioned_machine_refusal(self):
         status, result, diagnostics = self.invoke('--request-id', self.request_id, '--report')

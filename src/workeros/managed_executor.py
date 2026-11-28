@@ -480,15 +480,27 @@ def registered_launch(request_id, *, workflow=None, readback=False, report=None,
             _name(revision)
             if not readback or workflow is None:
                 raise ValueError('history needs a named readback')
-        if summary_ids is not None:
-            if not readback or workflow is None or type(summary_ids) not in (list, tuple):
-                raise ValueError('summary needs a named readback')
-            for identifier in summary_ids:
-                _digest(identifier)
     except (TypeError, ValueError):
         return {'version': RESULT_VERSION, 'request_id': request_id,
                 **launch_result('refused', 'not_attempted', 'invalid_service_request')}
     result = {'version': RESULT_VERSION, 'request_id': request_id}
+    next_action = {'operation': 'launch-status', 'request_id': request_id}
+    if workflow is not None:
+        next_action['workflow'] = workflow
+    if revision is not None:
+        next_action['revision'] = revision
+    if summary_ids is not None:
+        try:
+            if not readback or workflow is None or type(summary_ids) not in (list, tuple):
+                raise ValueError('summary needs a named readback')
+            for identifier in summary_ids:
+                _digest(identifier)
+        except (TypeError, ValueError):
+            if readback and workflow is not None:
+                return {**result, 'workflow': workflow, 'next_action': next_action,
+                        **launch_result('unknown', 'unknown', 'invalid_service_request')}
+            return {**result, **launch_result('refused', 'not_attempted', 'invalid_service_request')}
+        next_action['summary_ids'] = list(summary_ids)
     destination = None
     export = None
     try:
@@ -513,13 +525,6 @@ def registered_launch(request_id, *, workflow=None, readback=False, report=None,
 
         result.update(request_service(workflow, request_id, readback=True, revision=revision,
                                       summary_ids=summary_ids))
-    next_action = {'operation': 'launch-status', 'request_id': request_id}
-    if workflow is not None:
-        next_action['workflow'] = workflow
-    if revision is not None:
-        next_action['revision'] = revision
-    if summary_ids is not None:
-        next_action['summary_ids'] = list(summary_ids)
     if result['status'] == 'unknown':
         result['next_action'] = next_action
     if export is None and destination is not None:
@@ -537,6 +542,7 @@ class _LaunchArguments(argparse.ArgumentParser):
 
 
 _INVALID_REPORT = object()
+_INVALID_SUMMARY_IDS = object()
 
 
 def main(operation, argv):
@@ -614,8 +620,9 @@ def main(operation, argv):
                 revision = document['revision']
             if 'summary_ids' in document:
                 if summary_ids is not None or type(document['summary_ids']) is not list:
-                    raise ExecutorRefusal('invalid_launch_request')
-                summary_ids = document['summary_ids']
+                    summary_ids = _INVALID_SUMMARY_IDS
+                else:
+                    summary_ids = document['summary_ids']
             if report is None and 'report' in document:
                 explicit = document['report']
                 report = explicit if type(explicit) is str else _INVALID_REPORT

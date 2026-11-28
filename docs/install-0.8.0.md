@@ -29,8 +29,8 @@ first read.
 
 | Manager | Add to your project | First run |
 | --- | --- | --- |
-| pip | [Download, verify and install the wheel](#python) | [Python first run](package-python.md) |
-| uv | [Verify the wheel and install or lock it](#python) | [Python first run](package-python.md) |
+| pip | [Download, verify and install the wheel](#python) | [Run hello](start/terminal.md#run-a-job-from-terminal-v080) |
+| uv | [Verify the wheel and install or lock it](#python) | [Run hello](start/terminal.md#run-a-job-from-terminal-v080) |
 | npm | [Download and verify the tarball, then install locally](#nodejs) | [Node.js walkthrough](https://github.com/thisistuhinsen/workerOS/blob/v0.8.0/node/README.md) |
 | Go modules | [Resolve the v0.8.0 module](#go) | [Go walkthrough](https://github.com/thisistuhinsen/workerOS/blob/v0.8.0/go/README.md) |
 | Cargo | [Add the v0.8.0 Git dependency](#rust) | [Rust walkthrough](https://github.com/thisistuhinsen/workerOS/blob/v0.8.0/rust/README.md) |
@@ -45,7 +45,9 @@ The distribution is `workeros`, the Python import is `workeros`, and
 `workeros demo` runs two local jobs. Install the controller here if another
 language's reader guide needs a launcher.
 
-For a copy-and-run v0.8.0 demo, start with the [Python first run](package-python.md).
+Start with [Offline install](#offline-install) if you have a verified bundle.
+After publication, the [public Python quickstart](package-python.md) downloads
+the generic wheel and runs hello.
 
 ### Choose the wheel
 
@@ -250,7 +252,7 @@ python3 -m pip wheel --no-index --no-deps --no-build-isolation -w wheelhouse-0.8
 Install the resulting wheel in a fresh application environment. Record its
 own SHA-256 if you distribute that build.
 
-[Python first run](package-python.md) · [Python worker API and examples](workers.md#python-apis) ·
+[Run hello from Python](start/code.md#run-hello-from-python-v080) · [Python worker API and examples](workers.md#python-apis) ·
 [Give a worker an open file](start/code.md#give-a-worker-an-open-file-v080)
 
 Run `.venv-0.8.0/bin/workeros config --schema` for the installed JSON schema.

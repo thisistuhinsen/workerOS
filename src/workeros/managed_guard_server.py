@@ -96,6 +96,7 @@ def _require_guard_placement(scope, deadline_ns, *, invocation_id=None):
                                                 metered=limits(scope).metered, guard_pid=os.getpid())
     if invocation_id is not None and observed != invocation_id:
         raise PlacementRefusal('guard_commissioning_incarnation_changed')
+    return observed
 
 
 def _await_registration(directory, unit, deadline, held):
@@ -217,13 +218,17 @@ class GuardedManager:
     the child through release, reap, and retirement even if its peer leaves.
     """
 
-    def __init__(self, enrollment, store, current, *, role_store_lock, witness=None):
+    def __init__(self, enrollment, store, current, *, role_store_lock, witness=None, reusable_until_ns=None,
+                 open_originals=None, parent_invocation=None):
         if type(enrollment) is not GuardEnrollment or type(store) is not LocalStore or not callable(current):
             raise ValueError('guard_enrollment_invalid')
         store.check_policy(_JOURNAL)
         self.enrollment, self.store, self._current = enrollment, store, current
         self._role_store_lock = role_store_lock
         self._witness = witness
+        self._reusable_until_ns = reusable_until_ns
+        self._open_originals = open_originals
+        self._parent_invocation = parent_invocation
         self._armed = None
         self._retirement = None
         self._released = None
@@ -299,13 +304,27 @@ class GuardedManager:
 
     def _arm(self, invocation, binding, unit):
         prior = self._read(invocation, binding)
-        if (self._armed is not None or self._retirement is not None
+        if (self._armed is not None
                 or prior['observation']['status'] != 'not_started'
                 or self._current() is not True or monotonic_ns() >= invocation.service_window.active_until_ns):
             return None
-        self.enrollment.scope.check_original()
+        if (self._reusable_until_ns is not None
+                and invocation.service_window.cleanup_until_ns > self._reusable_until_ns):
+            return None
+        if self._retirement is not None:
+            if (self._reusable_until_ns is None or monotonic_ns() >= self._reusable_until_ns
+                    or not self._retirement.done()):
+                return None
+            try:
+                if self._retirement.result() is not True:
+                    return None
+            except (OSError, ValueError, RecordError, SubprocessError):
+                return None
+            self._retirement = self._released = None
         scope = self.enrollment.scope
-        _require_guard_placement(scope, invocation.service_window.active_until_ns)
+        if self._open_originals is None:
+            scope.check_original()
+        self._check_placement(scope, invocation.service_window.active_until_ns)
         if not _commit(self.store, self._key(invocation, 'intent'), {'binding': binding}):
             return None
         leaf_id, leaf = _open_leaf(invocation, scope, unit)
@@ -329,6 +348,12 @@ class GuardedManager:
                     leaf.cancel_unstarted()
                 finally:
                     leaf.close()
+
+    def _check_placement(self, scope, deadline_ns):
+        if self._parent_invocation is None:
+            _require_guard_placement(scope, deadline_ns)
+        else:
+            _require_guard_placement(scope, deadline_ns, invocation_id=self._parent_invocation)
 
     def _live_approval_lock(self, locks):
         if len(locks) != 1:
@@ -362,7 +387,8 @@ class GuardedManager:
             return None
         self._armed = None
         if self._worker is None:
-            return self._finish_submit(held, binding, request['service']['unit'], locks)
+            self._finish_submit(held, binding, request['service']['unit'], locks)
+            return None
         released = Event()
         owned = [locks.pop()]
         try:
@@ -394,7 +420,7 @@ class GuardedManager:
             if (self._current() is not True or not self._live_approval_lock(locks)
                     or monotonic_ns() >= held.approval.expires_ns):
                 raise PermissionError('guard_release_approval_unavailable')
-            _require_guard_placement(self.enrollment.scope, held.approval.expires_ns)
+            self._check_placement(self.enrollment.scope, held.approval.expires_ns)
             try:
                 yield
             finally:
@@ -405,12 +431,20 @@ class GuardedManager:
 
         invocation = held.invocation
         unreleased = None
+        closed_by_witness = self._witness is None
         with closing(held.leaf) as leaf, ExitStack() as resources:
             if self._current() is not True:
                 leaf.cancel_unstarted()
                 return None
             witness = None
             options = {}
+            scope = self.enrollment.scope
+            if self._open_originals is not None:
+                try:
+                    scope = self._open_originals(invocation, resources, held.approval.expires_ns)
+                except (OSError, ValueError):
+                    leaf.cancel_unstarted()
+                    return False
             if released is not None:
                 def retain_release_cut(sent_ns):
                     self._released = (invocation, held.arm.leaf, sent_ns)
@@ -419,14 +453,13 @@ class GuardedManager:
             if self._witness is not None:
                 from .managed_witness_activation import WitnessHandoff
 
-                scope = self.enrollment.scope
                 service = {'enforcement': GUARDED_SERVICE, 'scope_sha256': scope.digest,
                            'parent': asdict(scope.parent), 'unit': unit,
                            'leaf': scope.parent.control_group + '/' + unit}
                 witness = WitnessHandoff(self._witness, invocation, service, held.run_id, resources)
                 options['witness'] = witness.activate
             try:
-                leaf.release_approved_child(self.enrollment.scope, deadline_ns=held.approval.expires_ns,
+                leaf.release_approved_child(scope, deadline_ns=held.approval.expires_ns,
                                             approval=approve_release, **options)
             except (OSError, EOFError, ValueError, SubprocessError):
                 try:
@@ -450,6 +483,7 @@ class GuardedManager:
                 if captured:
                     try:
                         witness.closed()
+                        closed_by_witness = True
                     except (OSError, EOFError, ValueError):
                         pass
         if unreleased is not None:
@@ -461,8 +495,8 @@ class GuardedManager:
             if witness.cgroup != held.arm.leaf or not held.arm.armed_ns <= witness.placed_ns:
                 raise ValueError('guard_unreleased_binding_mismatch')
             report = self._observation(invocation, 'unreleased', unreleased=witness)
-            _commit(self.store, self._key(invocation, 'unreleased'), {'binding': binding, 'observation': report})
-            return None
+            return _commit(self.store, self._key(invocation, 'unreleased'),
+                           {'binding': binding, 'observation': report})
         # This is the guard's waitable child, which may have failed before
         # worker exec. Retain its exit and cleanup without assuming an effect.
         closed = monotonic_ns()
@@ -482,8 +516,9 @@ class GuardedManager:
             effective_executable_sha256=plan.executable_sha256, effective_scope_sha256=plan.scope_sha256,
             effective_principal_uid=plan.principal_uid, receipt_sha256=_hash(asdict(service)), service=service,
         )
-        _commit(self.store, self._key(invocation, 'terminal'), {'binding': binding, 'observation': report})
-        return None
+        committed = _commit(self.store, self._key(invocation, 'terminal'),
+                            {'binding': binding, 'observation': report})
+        return committed and closed_by_witness
 
     def close(self):
         held, self._armed = self._armed, None
@@ -543,7 +578,10 @@ class GuardedManager:
     def _serve(self, listener):
         try:
             while True:
-                budget = managed_cli._TIMEOUT
+                budget = managed_cli._TIMEOUT if self._reusable_until_ns is None else (
+                    self._reusable_until_ns - monotonic_ns()) / 1_000_000_000
+                if budget <= 0:
+                    break
                 if self._armed is not None:
                     window = self._armed.invocation.service_window
                     budget = min(budget, (window.active_until_ns - monotonic_ns()) / 1_000_000_000)
@@ -595,7 +633,8 @@ def _approved_identity(host, executor, policy):
     return definition, clock, identity
 
 
-def _registration(config_fd, setup_fd, executor_fd, *, originals=None, readback_only=False, held=None, commissioning=None):
+def _registration(config_fd, setup_fd, executor_fd, *, originals=None, readback_only=False, held=None,
+                  commissioning=None, reuse_until_ns=None):
     from . import managed_bootstrap
     from .managed_provider import _read_registration
 
@@ -634,6 +673,10 @@ def _registration(config_fd, setup_fd, executor_fd, *, originals=None, readback_
         raise ValueError('guard_authority_untrusted')
     verify_install(executor['wheel_path'], executor['wheel_sha256'])
     definition, clock, identity = _approved_identity(host, executor, policy)
+    parent_invocation = None
+    if reuse_until_ns is not None and (readback_only or originals != {} or 'holder' not in selected
+            or not monotonic_ns() < reuse_until_ns <= definition.expires_ns):
+        raise ValueError('guard_reuse_unavailable')
     if not readback_only:
         from .managed_executor import _require_owned_bwrap_platform
         from .service_bootstrap import _check_worker_identity
@@ -643,13 +686,15 @@ def _registration(config_fd, setup_fd, executor_fd, *, originals=None, readback_
             raise ValueError('guard_enrollment_invalid')
         deadline = min(definition.expires_ns, monotonic_ns() + int(managed_cli._TIMEOUT * 1_000_000_000))
         if commissioning is None:
-            _require_guard_placement(scope, deadline)
+            parent_invocation = _require_guard_placement(scope, deadline)
         else:
             parent, invocation_id, activation_deadline = commissioning
             if scope.parent != parent:
                 raise ValueError('guard_commissioning_parent_mismatch')
             _require_guard_placement(scope, min(deadline, activation_deadline), invocation_id=invocation_id)
+            parent_invocation = invocation_id
         _check_worker_identity(policy.principal_uid, scope.principal_gid)
+    open_originals = None
     if originals is not None and not readback_only:
         if 'holder' in selected:
             from .managed_holder import receive_originals, validate_holder
@@ -658,8 +703,14 @@ def _registration(config_fd, setup_fd, executor_fd, *, originals=None, readback_
             validate_holder(holder, policy, scope, endpoint)
             if originals:
                 raise ValueError('service_holder_activation_conflict')
-            scope = receive_originals(holder, config['profile'], config['revision'], config['workflow'], scope,
-                                      held, monotonic() + managed_cli._TIMEOUT)
+            if reuse_until_ns is None:
+                scope = receive_originals(holder, config['profile'], config['revision'], config['workflow'], scope,
+                                          held, monotonic() + managed_cli._TIMEOUT)
+            else:
+                def open_originals(invocation, resources, deadline_ns):
+                    return receive_originals(
+                        holder, config['profile'], config['revision'], config['workflow'], scope,
+                        resources, deadline_ns / 1_000_000_000, request_id=invocation.plan.invocation_key)
         else:
             scope = bind_originals(scope, originals)
     if commissioning is not None and monotonic_ns() >= commissioning[2]:
@@ -690,7 +741,9 @@ def _registration(config_fd, setup_fd, executor_fd, *, originals=None, readback_
             return False
 
     manager = GuardedManager(enrollment, LocalStore(directory), current,
-                            role_store_lock=(lock['device'], lock['inode']), witness=witness)
+                            role_store_lock=(lock['device'], lock['inode']), witness=witness,
+                            reusable_until_ns=reuse_until_ns, open_originals=open_originals,
+                            parent_invocation=parent_invocation if reuse_until_ns is not None else None)
     detach = witness is not None or (originals is not None and 'holder' in selected and not readback_only)
     return manager, endpoint['socket'], detach
 
@@ -710,12 +763,15 @@ def main(argv):
     parser.add_argument('--commissioning-unit', help='systemd service name for live enrollment')
     parser.add_argument('--commissioning-deadline-ns', type=int, help='absolute monotonic deadline in nanoseconds')
     parser.add_argument('--readback-only', action='store_true', help='serve historical reads without reopening originals')
+    parser.add_argument('--reuse-until-ns', type=int, help='serve fresh attempts until the approved clock cut')
     args = parser.parse_args(argv)
     given = (args.config_fd, args.setup_fd, args.executor_fd, args.listen_fd)
     commissioning = (args.commissioning_directory, args.commissioning_unit, args.commissioning_deadline_ns)
     awaiting = any(value is not None for value in commissioning)
     if awaiting and (not args.commissioned or args.readback_only or any(value is None for value in commissioning)):
         parser.error('live commissioning requires --commissioned and all three --commissioning options')
+    if args.reuse_until_ns is not None and (not args.commissioned or args.readback_only):
+        parser.error('--reuse-until-ns requires live commissioning')
     if args.commissioned:
         if any(fd is not None for fd in given):
             parser.error('--commissioned cannot be combined with explicit descriptors')
@@ -735,7 +791,7 @@ def main(argv):
                 registrations = [descriptors.pop(name) for name in _REGISTRATIONS]
             manager, endpoint, detach = _registration(*registrations, originals=descriptors,
                                                       readback_only=args.readback_only, held=held,
-                                                      commissioning=registration_pin)
+                                                      commissioning=registration_pin, reuse_until_ns=args.reuse_until_ns)
             listener_context = registered_listener(endpoint, os.geteuid())
         else:
             if min(given) < 3 or len(set(given)) != 4:

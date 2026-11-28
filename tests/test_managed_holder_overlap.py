@@ -78,6 +78,86 @@ class HolderOverlapTest(TestCase):
             task.result(timeout=2)
         self.assertEqual(os.pread(scope.streams['stdin'], 99, 0), b'genuine')
 
+    def test_reusable_holder_opens_each_bound_attempt_once(self):
+        scope = self.scope('genuine')
+        endpoint = self.root / 'holder.sock'
+        pin = managed_holder._pin(self.profile, self.revision, 'genuine', scope)
+        config = {'uid': self.uid, 'socket': str(endpoint)}
+        opened = []
+
+        def open_attempt(resources):
+            original = managed_holder.open_registered_original(str(self.root / 'genuine'), scope.descriptors[0],
+                                                                 resources)
+            opened.append(original)
+            return managed_holder.bind_originals(scope, {'workeros-original-stdin': original})
+
+        with listener(endpoint) as receiver, ThreadPoolExecutor(1) as worker:
+            deadline = monotonic() + 1
+            task = worker.submit(managed_holder.serve_originals, receiver, scope, pin, {self.uid},
+                                 deadline=deadline, open_attempt=open_attempt)
+            with ExitStack() as held:
+                def receive(identifier):
+                    return managed_holder.receive_originals(config, self.profile, self.revision, 'genuine',
+                                                            scope, held, deadline, request_id=identifier)
+
+                first = receive('a' * 64)
+                self.assertEqual(os.read(first.streams['stdin'], 99), b'genuine')
+                with self.assertRaisesRegex(ValueError, 'service_holder_reply_invalid'):
+                    receive('a' * 64)
+                second = receive('b' * 64)
+                self.assertEqual(os.read(second.streams['stdin'], 99), b'genuine')
+                self.assertEqual(first.digest, second.digest)
+            task.result(timeout=2)
+        self.assertEqual(len(opened), 2)
+
+    def test_append_observer_distinguishes_two_equal_records_from_replayed_bytes(self):
+        from workeros.managed_service_witness import _appended_effect, _output
+
+        scope = self.scope('observed')
+        original = scope.descriptors[0]
+        fd = scope.streams['stdin']
+        path = self.root / 'observed'
+        payload = b'authorized record\n'
+        deadline = monotonic_ns() + 1_000_000_000
+        for expected_size in (len(b'observed'), len(b'observed') + len(payload)):
+            before, digest, _ = _output(fd, original, deadline)
+            self.assertEqual(before, expected_size)
+            with self.assertRaisesRegex(ValueError, 'service_witness_append_unverified'):
+                _appended_effect(fd, original, deadline, before, digest)
+            with path.open('ab') as output:
+                output.write(payload)
+            self.assertEqual(_appended_effect(fd, original, deadline, before, digest), sha256(payload).hexdigest())
+        self.assertEqual(path.read_bytes(), b'observed' + payload * 2)
+
+    def test_reusable_launcher_checks_prior_settlement_before_holder_delivery(self):
+        scope = self.scope('genuine')
+        holder = {'uid': self.uid, 'socket': str(self.root / 'holder.sock')}
+        authority = SimpleNamespace(authorize=lambda *_: None, readback=lambda *_: None)
+        policy = LaunchRolePolicy('genuine', '1'*64, 'generation', 'reader', 'worker', '2'*64, '3'*64,
+                                  'launcher', 'guard', '4'*64, 1001)
+        config = {'profile': self.profile, 'revision': self.revision, 'workflows': {'genuine': {'holder': holder}}}
+        first, second = 'a'*64, 'b'*64
+        request = {'request_id': second}
+        missing = {'status': 'not_started', 'effect': 'not_attempted', 'code': 'launch_not_reserved'}
+        pending = {'status': 'unknown', 'effect': 'unknown', 'code': 'service_reply_unconfirmed'}
+        settled = {'status': 'unknown', 'effect': 'unknown', 'code': 'service_terminal_reported'}
+        with patch.object(managed_service_client, '_read_historical_launch', side_effect=[
+            missing, pending, missing, settled, settled,
+        ]), patch.object(managed_service_client, '_selected_outcome', side_effect=lambda result, *_: result), patch(
+            'workeros.managed_service.verify_native_readback', side_effect=lambda _, result, *_args, **_kw: result,
+        ), patch.object(managed_holder, 'receive_originals', return_value=scope) as take:
+            def open_next():
+                return managed_service_client._reusable_scope(request, config, policy, scope, authority,
+                                                             None, first, self.output, monotonic() + 2)
+
+            with self.assertRaisesRegex(managed_service_client.ExecutorRefusal, 'service_previous_attempt_unsettled'):
+                open_next()
+            take.assert_not_called()
+            self.assertEqual(open_next(), (None, scope))
+            self.assertEqual(open_next(), (settled, None))
+            self.assertEqual(take.call_count, 1)
+            self.assertEqual(take.call_args.kwargs, {'request_id': second})
+
     def test_two_commissioned_requests_overlap_inside_one_profile(self):
         names = ('first', 'second')
         ids = {name: sha256(name.encode()).hexdigest() for name in names}

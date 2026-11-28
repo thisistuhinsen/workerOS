@@ -360,7 +360,7 @@ def request_service(workflow, request_id, *, readback=False, revision=None, summ
         return _service_unavailable('service_endpoint_unavailable', request_id, readback=readback)
 
 
-def _selection(request, caller_uid, *, originals=None, resources=None, deadline=None):
+def _selection(request, caller_uid, *, originals=None, resources=None, deadline=None, defer_holder=False):
     config = _read_registration()
     slots = config.get('workflows')
     entry = slots.get(request['workflow']) if type(slots) is dict else None
@@ -411,7 +411,7 @@ def _selection(request, caller_uid, *, originals=None, resources=None, deadline=
 
         holder = entry['holder']
         validate_holder(holder, policy, scope, endpoint)
-        if request['operation'] == 'run':
+        if request['operation'] == 'run' and not defer_holder:
             if originals:
                 raise ExecutorRefusal('service_holder_activation_conflict')
             scope = receive_originals(holder, config['profile'], config['revision'], policy.workflow,
@@ -427,7 +427,43 @@ def _selection(request, caller_uid, *, originals=None, resources=None, deadline=
             observer.read if observer and may_read else None, entry['result_uids'])
 
 
-def _handle(request, caller_uid, deadline, *, originals=None):
+def _reusable_scope(request, config, policy, scope, authority, observer, previous, holders, deadline):
+    from .managed_holder import receive_originals
+
+    entry = config['workflows'][policy.workflow]
+    registration = LaunchRegistration(policy, authority.authorize, _read_only_dispatch, authority.readback,
+                                      bounded=True, service_scope_sha256=scope.digest,
+                                      service_limits=managed_service.limits(scope), service_enforcement=GUARDED_SERVICE,
+                                      require_ticket_claim=True, observe_result=observer)
+    native_deadline = int(deadline * 1_000_000_000)
+
+    def inspect(identifier, selected=registration):
+        sampled_after = monotonic_ns()
+        report = _read_historical_launch(selected, config['profile'], config['revision'], identifier, native_deadline)
+        result = managed_service.verify_native_readback(scope.parent, report, native_deadline, guarded=True)
+        return _selected_outcome(result, policy, scope, authority, sampled_after)
+
+    identifier = request['request_id']
+    prior = inspect(identifier)
+    if prior['code'] != 'launch_not_reserved':
+        return prior, None
+    if previous is not None:
+        selected = registration
+        permitted = {'launch_not_reserved', 'service_bootstrap_unreleased', 'independent_service_result_verified'}
+        if 'result_observer' in entry and observer is None:
+            internal = ResultObserver(entry['result_observer'], policy, entry['authority'], registration.service_limits)
+            selected = replace(registration, observe_result=internal.read)
+        elif 'result_observer' not in entry:
+            permitted.add('service_terminal_reported')
+        settled = inspect(previous, selected)
+        if settled['code'] not in permitted:
+            raise ExecutorRefusal('service_previous_attempt_unsettled')
+    bound = receive_originals(entry['holder'], config['profile'], config['revision'], policy.workflow,
+                              scope, holders, deadline, request_id=identifier)
+    return None, bound
+
+
+def _handle(request, caller_uid, deadline, *, originals=None, reusable=None):
     from .service_history import read_history, read_history_summary, retain_history
 
     if request['operation'] == 'history':
@@ -440,7 +476,8 @@ def _handle(request, caller_uid, deadline, *, originals=None):
     holders = ExitStack()
     try:
         config, policy, scope, authority, may_read, host, observe_result, readers = _selection(
-            request, caller_uid, originals=originals, resources=holders, deadline=deadline)
+            request, caller_uid, originals=originals, resources=holders, deadline=deadline,
+            defer_holder=reusable is not None)
         guarded = type(authority) is GuardedServiceAuthority
         if readback:
             verify_install(config['wheel_path'], config['wheel_sha256'])
@@ -477,6 +514,19 @@ def _handle(request, caller_uid, deadline, *, originals=None):
         matches = [entry for entry in host['scopes'] if entry['definition']['name'] == policy.workflow]
         if len(matches) != 1 or matches[0]['definition']['package_sha256'] != config['wheel_sha256']:
             raise ExecutorRefusal('service_registration_mismatch')
+        if reusable is not None:
+            lease, previous = reusable
+            deadline = min(deadline, lease - managed_service.limits(scope).cleanup_ms / 1000)
+            _remaining(deadline)
+            prior, scope = _reusable_scope(request, config, policy, scope, authority,
+                                           observe_result if may_read else None, previous.get(policy.workflow),
+                                           holders, deadline)
+            if prior is not None:
+                return (retain_history(request, caller_uid, readers, prior) if may_read else
+                        launch_result('unknown', 'unknown', 'service_result_not_granted', request_id=request_id))
+            authority = GuardedServiceAuthority(_Authority(
+                config['workflows'][policy.workflow]['authority']['socket'], authority.guard_uid, policy),
+                scope, check_resources=scope.check_original)
         with ExitStack() as resources:
             registration = managed_service.prepare(
                 scope, policy, authority, resources, deadline_ns=int(deadline * 1_000_000_000))
@@ -487,7 +537,13 @@ def _handle(request, caller_uid, deadline, *, originals=None):
                 require_launch_resource=True, launch_service=scope))
             entered = True
             sampled_after = monotonic_ns()
-            outcome = adapter.launch_approved(request_id=request_id)
+            if reusable is not None:
+                previous[policy.workflow] = request_id
+            token = managed_cli._CHECK_WORK_DEADLINE.set(deadline)
+            try:
+                outcome = adapter.launch_approved(request_id=request_id)
+            finally:
+                managed_cli._CHECK_WORK_DEADLINE.reset(token)
             if not may_read:
                 return launch_result('unknown', 'unknown', 'service_result_not_granted', request_id=request_id)
             if registration.service_enforcement == GUARDED_SERVICE:
@@ -566,7 +622,7 @@ def _meter_observed(result):
 
 
 def serve_connection(connection, *, deadline=None, commissioned=None, pending_runs=None, originals=None,
-                     history_only=False, accept_deadline=None):
+                     history_only=False, accept_deadline=None, reusable=None):
     if os.getresuid() != (managed_cli._TRUSTED_UID,) * 3:
         raise ExecutorRefusal('administrator_required')
     if deadline is None:
@@ -615,12 +671,15 @@ def serve_connection(connection, *, deadline=None, commissioned=None, pending_ru
             elif any(request[field] != admission[field] for field in ('profile', 'revision', 'policy_sha256')):
                 result = _service_unavailable('service_registration_mismatch', request['request_id'],
                                               readback=operation == 'readback')
-            elif operation == 'run' and workflow not in pending_runs:
+            elif operation == 'run' and reusable is None and workflow not in pending_runs:
                 result = launch_result('refused', 'not_attempted', 'service_workflow_unavailable')
             else:
-                if operation == 'run':
+                if operation == 'run' and reusable is None:
                     pending_runs.remove(workflow)
-                result = _handle(request, caller_uid, deadline, originals=originals)
+                if operation == 'run' and reusable is not None:
+                    result = _handle(request, caller_uid, deadline, originals=originals, reusable=reusable)
+                else:
+                    result = _handle(request, caller_uid, deadline, originals=originals)
                 lookup_answered = operation == 'readback' and 'selection' in result
         else:
             result = _handle(request, caller_uid, deadline, originals=originals)
@@ -631,7 +690,7 @@ def serve_connection(connection, *, deadline=None, commissioned=None, pending_ru
     return lookup_answered
 
 
-def _commissioned_listener(workflows):
+def _commissioned_listener(workflows, *, reuse_until_ns=None):
     from .managed_registration import _service_registration, require_pinned_pair
 
     executor = _read_registration()
@@ -639,13 +698,20 @@ def _commissioned_listener(workflows):
     if (executor['version'] != 2 or (config['profile'], config['revision']) != (
             executor['profile'], executor['revision'])):
         raise ValueError('service_registration_mismatch')
-    require_pinned_pair(executor, required=True, readback=True)
+    host = require_pinned_pair(executor, required=True, readback=reuse_until_ns is None)
     originals, endpoints = set(), {config['socket']}
     admissions = {}
     for workflow in workflows:
         _name(workflow)
         selected = executor['workflows'][workflow]
         policy, scope = _service_registration(selected, workflow)
+        if reuse_until_ns is not None:
+            from .managed_guard_server import _approved_identity
+
+            definition, _, _ = _approved_identity(host, executor, policy)
+            if ('holder' not in selected
+                    or not monotonic_ns() < reuse_until_ns <= definition.expires_ns):
+                raise ValueError('service_workflow_reuse_unavailable')
         sockets = {selected[field]['socket'] for field in ('authority', 'result_observer', 'holder')
                    if field in selected}
         if (selected['authority'].get('enforcement') != GUARDED_SERVICE
@@ -674,11 +740,14 @@ def serve_main(argv):
     mode.add_argument('--history', action='store_true',
                       help='Serve one read-only archived lookup on the protected client socket')
     mode.add_argument('--commissioned', action='append', metavar='WORKFLOW',
-                      help='add a distinct approved workflow and one run to the finite batch')
+                      help='add a distinct approved workflow to the finite activation')
+    parser.add_argument('--reuse-until-ns', type=int, help='admit another settled attempt until the approved clock cut')
     args = parser.parse_args(argv)
     workflows = None if args.commissioned is None else frozenset(args.commissioned)
     if workflows is not None and len(workflows) != len(args.commissioned):
         parser.error('each commissioned workflow must be distinct')
+    if args.reuse_until_ns is not None and workflows is None:
+        parser.error('--reuse-until-ns requires --commissioned')
     received = False
     unconfirmed = False
     try:
@@ -687,9 +756,16 @@ def serve_main(argv):
         originals = (activation_descriptors(frozenset(), ORIGINALS) if args.commissioned is not None else None)
         commissioned = None
         pending_runs = None
+        reusable = None
         if args.commissioned is not None:
-            endpoint, commissioned = _commissioned_listener(workflows)
-            pending_runs = set(commissioned)
+            if args.reuse_until_ns is not None:
+                if originals:
+                    raise ExecutorRefusal('service_holder_activation_conflict')
+                endpoint, commissioned = _commissioned_listener(workflows, reuse_until_ns=args.reuse_until_ns)
+                reusable = (args.reuse_until_ns / 1_000_000_000, {})
+            else:
+                endpoint, commissioned = _commissioned_listener(workflows)
+                pending_runs = set(commissioned)
         elif args.history:
             config = _client_registration()
             endpoint = registered_listener(config['socket'], managed_cli._TRUSTED_UID, public=True)
@@ -701,7 +777,7 @@ def serve_main(argv):
                     or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
                     or _peer(listener) != managed_cli._TRUSTED_UID):
                 raise ExecutorRefusal('service_listener_untrusted')
-            accept_deadline = monotonic() + managed_cli._TIMEOUT
+            accept_deadline = monotonic() + managed_cli._TIMEOUT if reusable is None else reusable[0]
             admission_deadline = accept_deadline if commissioned is not None or args.history else None
             lookup_answered = False
             while pending_runs is None or pending_runs:
@@ -709,23 +785,27 @@ def serve_main(argv):
                     listener.settimeout(_remaining(accept_deadline))
                     client, _ = listener.accept()
                 except TimeoutError:
-                    if lookup_answered and not received:
+                    if reusable is not None or lookup_answered and not received:
                         break
                     raise
                 with client:
                     slots = len(pending_runs) if pending_runs is not None else None
+                    prior = reusable[1].copy() if reusable is not None else None
                     reply_failed = False
                     try:
+                        options = {} if reusable is None else {'reusable': reusable}
                         lookup_answered |= serve_connection(
                             client, commissioned=commissioned, pending_runs=pending_runs, originals=originals,
-                            history_only=args.history, accept_deadline=admission_deadline)
+                            history_only=args.history, accept_deadline=admission_deadline, **options)
                     except (OSError, ValueError, EOFError, TypeError, KeyError):
                         reply_failed = True
                     if args.history:
                         if lookup_answered:
                             break
                         continue
-                    if slots is None or len(pending_runs) < slots:
+                    attempted = ((slots is None or len(pending_runs) < slots) if reusable is None else
+                                 prior != reusable[1])
+                    if attempted:
                         received = True
                         unconfirmed |= reply_failed
                     if commissioned is None:

@@ -304,15 +304,36 @@ file. A revoked profile may still be read by its enrolled historical reader
 using `serve-launch --history` and `launch-status --revision "$revision"`
 with the same ID. Keep the admin receipt and exact guest disposal record.
 
-### Plan another attempt
+### Keep one commissioning open for more than one attempt
 
-The finite launcher has one run slot per commissioned workflow. To run two
-workflows from the same caller, have the administrator prepare both under one
-profile with distinct originals and dedicated guard, holder and witness
-endpoints. See [activate and overlap distinct workflows](host-preflight.md#activate-a-live-holder-and-overlap-distinct-workflows).
-Use one fresh ID per workflow. Further execution of the same workflow needs
-a new, authorized activation with a live guard, holder, witness and launcher.
-If the cgroup is recreated, the administrator binds its new identity to a
-[new approved revision](host-preflight.md#prepare-a-guarded-commissioning-bundle).
-If the first reply was lost, check its original ID before arranging another
-attempt.
+This walkthrough above uses the one-attempt default. For a finite reusable
+activation, choose a shared monotonic deadline within the approved profile
+lifetime and the manager's own runtime limit. The `deadline` in the guard
+startup block is suitable for this disposable example. Add
+`--reuse-until-ns "$deadline"` to the existing `serve-guard`, `serve-holder`,
+`serve-witness`, and `serve-launch` commands at initial activation. Also pass
+`--property "$(workeros_open_file "$pending" setup)"` to the holder's
+systemd command so it can validate that clock cut. Keep the existing owned
+original paths and registration pins.
+
+For this specific worker, select `"effect_mode": "append"` in
+`result_observer` before preview and approval. The configured digest is then
+the expected newly appended record. The holder opens the exact existing
+stdout file for each attempt and positions it at the end. The witness checks
+that the previous bytes are intact and that a nonempty suffix matches the
+approved digest after the scope is empty. The original write capability
+still controls the worker's access. This mode verifies appended bytes and
+does not confer an append-only OS capability.
+
+Leave the initial listener and its owners running. Skip the intermediate
+`wait "$listener"` and the one-shot readback-service startup. From the
+enrolled caller's own shell, submit a fresh ID, then use `launch-status` for
+that ID until the independent result and verified retirement are available.
+Submit the next fresh ID only then. The same commands and request IDs work
+through the [JSON, YAML, or Python entry points](host-preflight.md#invoke-an-approved-launch-through-an-existing-host-backend).
+If the warm listener returns `service_previous_attempt_unsettled`, use the
+preceding ID for status before trying a fresh ID. After durable revoke, the
+warm listener can still answer entitled historical reads, and refuses a new
+launch before acquiring its originals. Stop the activation at the end as
+shown above, or let its finite deadline expire. Use a new approved revision
+if the guard parent has been replaced.

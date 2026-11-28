@@ -408,6 +408,8 @@ def _service_registration(raw, workflow, *, local_observer=False):
         else:
             ResultObserver(config, policy, endpoint, managed_service.limits(service))
         validate_scope(config, service)
+        if config.get('effect_mode') == 'append' and 'holder' not in raw:
+            raise ValueError('service_witness_append_requires_holder')
         if config['uid'] in raw['run_uids']:
             raise ValueError('service_result_observer_not_independent')
     if 'holder' in raw:

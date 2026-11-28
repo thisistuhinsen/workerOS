@@ -6,8 +6,9 @@ need to install Python and a reader package just to run an existing command.
 
 ## Python
 
-[Install with pip and run hello](../../README.md#install-and-run). You can
-use uv instead with Python 3.11+, curl and GNU `sha256sum` installed:
+[Install with pip](../install.md#python) and run the installed
+[hello command](terminal.md), or use uv with Python 3.11+, curl and GNU
+`sha256sum` installed:
 
 ```sh
 (
@@ -188,4 +189,4 @@ uses Java's Foreign Function & Memory API with
 `--enable-native-access=ALL-UNNAMED`.
 [Run the Maven example](https://github.com/thisistuhinsen/workerOS/blob/v0.7.0/java/README.md#try-the-public-release).
 
-[Offline install or rollback](../install.md) · [Back to first run](../../README.md#install-and-run)
+[Offline install or rollback](../install.md#offline-install) · [Run hello](terminal.md)
