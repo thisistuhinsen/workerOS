@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "workeros"
 version = "0.8.0"
-description = "Explicit local workers and file descriptor handoff for existing supervisors"
+description = "Run local jobs, hand off open files, and use administrator-approved guarded workflows"
 readme = "docs/package-python.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.11"
@@ -19,13 +19,16 @@ Troubleshooting = "https://github.com/thisistuhinsen/workerOS/blob/v0.8.0/docs/s
 Issues = "https://github.com/thisistuhinsen/workerOS/issues"
 
 [project.scripts]
-workeros = "workeros.cli:main"
-wos = "workeros.cli:main"
-workeros-demo = "workeros.quickstart:main"
-workeros-config = "workeros.configuration_cli:main"
-workeros-managed = "workeros.managed_cli:main"
-workeros-owner-access = "workeros.owner_access:main"
-workeros-roles = "workeros.roles_cli:main"
+workeros = "_workeros_console:main"
+wos = "_workeros_console:main"
+workeros-demo = "_workeros_console:demo"
+workeros-config = "_workeros_console:config"
+workeros-managed = "_workeros_console:managed"
+workeros-owner-access = "_workeros_console:owner_access"
+workeros-roles = "_workeros_console:roles"
+
+[tool.setuptools]
+py-modules = ["_workeros_console"]
 
 [tool.setuptools.package-data]
 workeros = ["configuration.schema.json"]
@@ -35,7 +38,24 @@ where = ["src"]
 
 
 [tool.setuptools.data-files]
-"share/workeros/docs" = ["docs/guarded-walkthrough.md", "docs/install-0.8.0.md"]
+"share/workeros/docs" = [
+    "docs/api.md",
+    "docs/configuration.md",
+    "docs/guarded-walkthrough.md",
+    "docs/host-preflight.md",
+    "docs/install-0.8.0.md",
+    "docs/install.md",
+    "docs/package-python.md",
+    "docs/regular-file-observer.md",
+    "docs/support.md",
+    "docs/workers.md",
+]
+"share/workeros/docs/start" = [
+    "docs/start/code.md",
+    "docs/start/config.md",
+    "docs/start/install.md",
+    "docs/start/terminal.md",
+]
 "share/workeros/examples" = [
     "examples/ReadWorker.java",
     "examples/evidence_config.json",

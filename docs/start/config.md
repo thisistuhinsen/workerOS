@@ -1,15 +1,14 @@
-# Run a job from JSON
+# Run a job from configuration
 
-Use a **policy** to describe the jobs your app may start. Send a separate
-**request** each time you want one of those jobs to run.
-[Run from JSON](#run-from-json) with the published release, or
-[run the same job from YAML](#run-from-yaml) with the v0.8.0 candidate.
-To set up a role instead, [preview a role profile](#preview-with-yaml).
+[Run hello from JSON](#run-from-json) on the published v0.7.0 release. With a
+verified v0.8.0 install, try [JSON](#run-from-json-v080) or [YAML](#run-from-yaml).
+A policy lists the jobs your app may run. A request selects one job to run.
+To use an administrator-approved workflow, [submit a named workflow](#submit-an-approved-workflow-from-json-or-yaml).
 
 ## Run from JSON
 
 Start in the Linux or Ubuntu WSL2 folder where you
-[installed the published v0.7.0 release](../../README.md#install-and-run).
+[installed the published v0.7.0 release](https://github.com/thisistuhinsen/workerOS/blob/v0.7.0/README.md#install-and-run).
 This example runs the same hello without passing it a file. Paste the whole block:
 
 ```sh
@@ -182,9 +181,10 @@ checksum covers the exact bytes on disk, not a converted copy.
 
 These **v0.8.0 candidate** calls use the administrator's registered workflow
 and the same request ID as the [terminal example](terminal.md#run-and-check-an-approved-worker).
-They carry a request, while the configuration examples above describe an
-ordinary job policy. Prepare the shell variables there and submit using
-only one format. You can use either format for readback.
+Prepare the shell variables there and choose one format for the launch.
+Either format can check the same request ID. These requests select a
+commissioned workflow by name. Its executable and resource grants come
+from the administrator's profile.
 
 **JSON**
 
@@ -271,4 +271,4 @@ ask your administrator to preview the file from their trusted installation.
 If you see `yaml_dependency_missing`, use JSON or ask your administrator
 to add PyYAML. Use `workeros help roles` for the available role commands.
 
-[Use WorkerOS in code](code.md) · [Back to first run](../../README.md#install-and-run)
+[Use WorkerOS in code](code.md) · [Published v0.7.0 first run](https://github.com/thisistuhinsen/workerOS/blob/v0.7.0/README.md#install-and-run)

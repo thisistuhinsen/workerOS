@@ -635,8 +635,10 @@ def _registration(config_fd, setup_fd, executor_fd, *, originals=None, readback_
     verify_install(executor['wheel_path'], executor['wheel_sha256'])
     definition, clock, identity = _approved_identity(host, executor, policy)
     if not readback_only:
+        from .managed_executor import _require_owned_bwrap_platform
         from .service_bootstrap import _check_worker_identity
 
+        _require_owned_bwrap_platform()
         if scope.parent is None or monotonic_ns() >= definition.expires_ns:
             raise ValueError('guard_enrollment_invalid')
         deadline = min(definition.expires_ns, monotonic_ns() + int(managed_cli._TIMEOUT * 1_000_000_000))
@@ -694,6 +696,7 @@ def _registration(config_fd, setup_fd, executor_fd, *, originals=None, readback_
 
 
 def main(argv):
+    from .managed_executor import OwnedRuntimePlatformRefusal
     from .managed_service_client import _peer
 
     parser = argparse.ArgumentParser(prog='workeros managed serve-guard',
@@ -747,6 +750,10 @@ def main(argv):
                 raise PermissionError('guard_listener_untrusted')
             serving = True
             manager.serve(listener, detach_retirement=detach)
+    except OwnedRuntimePlatformRefusal as exc:
+        print(json.dumps({'status': 'refused', 'effect': 'not_attempted', 'code': str(exc),
+                          'next_action': 'Use the verified Linux x86-64 wheel on a host with glibc 2.38 or newer.'}))
+        return 1
     except (OSError, ValueError, TypeError, KeyError, RecordError):
         if serving:
             print('{"status":"unknown","effect":"unknown","code":"guard_manager_unconfirmed"}')

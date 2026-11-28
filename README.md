@@ -7,15 +7,6 @@ or still needs checking before you try again.
 
 **[Install and run](#install-and-run)**
 
-[Read the terminal comic transcript](docs/media/README.md#everything-is-green)
-
-<details open>
-<summary>Show or hide the terminal comic</summary>
-
-![WorkerOS terminal comic: A green dashboard misses that a job timed out.](docs/media/one-small-ticket.gif)
-
-</details>
-
 <a name="run-one-worker"></a>
 <a name="run-a-job"></a>
 
@@ -45,6 +36,15 @@ hello
 job: exited 0
 ```
 
+[Read the terminal comic transcript](docs/media/README.md#everything-is-green)
+
+<details open>
+<summary>Show or hide the terminal comic</summary>
+
+![WorkerOS terminal comic opening on a green dashboard and job-status badges.](docs/media/one-small-ticket.gif)
+
+</details>
+
 If Python or `venv` is missing, install your distribution's Python 3.11+
 and venv package. If you're in PowerShell or Command Prompt, open Ubuntu
 in WSL2 first. If the install reports a checksum mismatch, stop; don't
@@ -58,21 +58,20 @@ in your queue; WorkerOS supervises the local command and reports what it saw.
 
 ## What would you like to do next?
 
-| | Start here |
-| --- | --- |
-| **Terminal** | [Run a job](docs/start/terminal.md) · [v0.8.0 structured result](docs/start/terminal.md#run-a-job-from-terminal-v080) |
-| **Config** | [Published v0.7.0 JSON](docs/start/config.md#run-from-json) · [v0.8.0 JSON](docs/start/config.md#run-from-json-v080) · [v0.8.0 YAML](docs/start/config.md#run-from-yaml) |
-| **Code** | [Python hello](docs/start/code.md#run-hello-from-python) · [v0.8.0 Python hello](docs/start/code.md#run-hello-from-python-v080) · [v0.8.0 named-file handoff](docs/start/code.md#give-a-worker-an-open-file-v080) |
+| | Published v0.7.0 | Verified v0.8.0 candidate |
+| --- | --- | --- |
+| **Terminal** | [Run hello](docs/start/terminal.md) | [Run hello and read the result](docs/start/terminal.md#run-a-job-from-terminal-v080) |
+| **Config** | [Run hello from JSON](docs/start/config.md#run-from-json) | Run hello from [JSON](docs/start/config.md#run-from-json-v080) or [YAML](docs/start/config.md#run-from-yaml) |
+| **Code** | [Run hello from Python](docs/start/code.md#run-hello-from-python) | [Python hello](docs/start/code.md#run-hello-from-python-v080) · [Open-file readers](docs/start/code.md#give-a-worker-an-open-file-v080) |
 
 <a name="packages"></a>
 <a name="language-packages"></a>
 <a name="write-a-worker"></a>
 
-**Install for your language:** use the [published v0.7.0 package-manager
-steps](docs/start/install.md) for the stable release. The [v0.8.0
-package-manager guide](docs/install-0.8.0.md) is version-pinned; use a verified
-offline bundle or its GitHub release assets after publication. Both Python
-installers create the same `.venv-0.7.0`; choose one in a fresh folder.
+Use the [published v0.7.0 package-manager steps](docs/start/install.md) for the
+stable release. For v0.8.0, [install from a verified offline bundle](docs/install-0.8.0.md#offline-install).
+The [v0.8.0 GitHub download instructions](docs/install-0.8.0.md) apply after
+publication.
 
 **Have an approved managed workflow?** With a verified v0.8.0 candidate,
 [submit and check it](docs/start/terminal.md#run-and-check-an-approved-worker)
@@ -86,18 +85,12 @@ from your ordinary account. The administrator uses the separate
 
 ## Guides and reference
 
-The [first-use guides above](#what-would-you-like-to-do-next) default to
-published v0.7.0. The version-pinned v0.8.0 links form a parallel candidate
-path; use them with a verified offline bundle or after the matching release.
-For production integrations: [Python API](docs/api.md) · [configuration
-reference](docs/configuration.md) · [worker API](docs/workers.md) ·
-[authorized host setup](docs/host-preflight.md) ·
-[agent skill](skills/workeros/SKILL.md).
+[Python API](docs/api.md) · [configuration reference](docs/configuration.md) ·
+[worker API](docs/workers.md) · [authorized host setup](docs/host-preflight.md) ·
+[agent skill](skills/workeros/SKILL.md)
 
-For v0.7.0 upgrades or offline installs, see the [stable installation
-reference](docs/install.md). The [v0.8.0 candidate guide](docs/install-0.8.0.md)
-is separate; use it with a verified offline bundle or after the matching
-release is published.
+For v0.7.0 upgrades or offline installs, see the [tagged installation
+reference](https://github.com/thisistuhinsen/workerOS/blob/v0.7.0/docs/install.md).
 
 ## Verify and contribute
 

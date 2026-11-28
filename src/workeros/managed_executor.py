@@ -49,6 +49,10 @@ class ExecutorRefusal(ValueError):
     pass
 
 
+class OwnedRuntimePlatformRefusal(ExecutorRefusal):
+    pass
+
+
 def authority_pin(name, endpoint, uid):
     """Hash the administrator-approved Unix authority identity."""
     return sha256(_canonical({'version': 1, 'source': name, 'socket': endpoint, 'uid': uid})).hexdigest()
@@ -158,6 +162,20 @@ def _open_protected(path):
     return fd
 
 
+def _require_owned_bwrap_platform():
+    if not (_OWNED_BWRAP.exists() or _OWNED_BWRAP.with_name('REQUIRED').exists()):
+        return
+    if sys.platform != 'linux' or os.uname().machine != 'x86_64':
+        raise OwnedRuntimePlatformRefusal('owned_bubblewrap_platform_unsupported')
+    try:
+        release = os.confstr('CS_GNU_LIBC_VERSION')
+    except (OSError, ValueError):
+        release = None
+    match = re.fullmatch(r'glibc ([0-9]+)\.([0-9]+)(?:\.[0-9]+)?', release or '')
+    if match is None or tuple(map(int, match.groups())) < (2, 38):
+        raise OwnedRuntimePlatformRefusal('owned_bubblewrap_glibc_unsupported')
+
+
 def _open_bwrap(resources):
     """Use the exact protected runtime shipped in the platform wheel when present."""
     try:
@@ -168,8 +186,7 @@ def _open_bwrap(resources):
         program = _open_protected(_BWRAP)
         resources.callback(os.close, program)
     else:
-        if sys.platform != 'linux' or os.uname().machine != 'x86_64':
-            raise ExecutorRefusal('owned_bubblewrap_platform_unsupported')
+        _require_owned_bwrap_platform()
         program = _open_protected(str(_OWNED_BWRAP))
         resources.callback(os.close, program)
         with os.fdopen(os.dup(program), 'rb') as payload:
@@ -468,21 +485,27 @@ def registered_launch(request_id, *, workflow=None, readback=False, report=None,
                 raise ValueError('summary needs exact history')
             for identifier in summary_ids:
                 _digest(identifier)
-        destination = None
+    except (TypeError, ValueError):
+        return {'version': RESULT_VERSION, 'request_id': request_id,
+                **launch_result('refused', 'not_attempted', 'invalid_service_request')}
+    result = {'version': RESULT_VERSION, 'request_id': request_id}
+    destination = None
+    export = None
+    try:
         if report is not None:
             destination = report_path(report)
         elif report_default is not None:
             destination = default_report_path(report_default, base_dir)
-    except (TypeError, ValueError) as exc:
-        code = ('invalid_report_destination' if str(exc) == 'invalid_report_destination'
-                else 'invalid_service_request')
-        return {'version': RESULT_VERSION, 'request_id': request_id,
-                **launch_result('refused', 'not_attempted', code)}
-    result = {'version': RESULT_VERSION, 'request_id': request_id}
+    except (TypeError, ValueError):
+        if not readback:
+            return {**result, **launch_result('refused', 'not_attempted', 'invalid_report_destination')}
+        export = {'status': 'failed', 'code': 'invalid_report_destination'}
     if workflow is not None:
         result['workflow'] = workflow
     if destination is not None and not can_export():
-        return {**result, **launch_result('refused', 'not_attempted', 'unprivileged_report_caller_required')}
+        if not readback:
+            return {**result, **launch_result('refused', 'not_attempted', 'unprivileged_report_caller_required')}
+        export = {'status': 'failed', 'code': 'unprivileged_report_caller_required'}
     if revision is None:
         result.update(_registered_launch(request_id, workflow, readback))
     else:
@@ -499,8 +522,9 @@ def registered_launch(request_id, *, workflow=None, readback=False, report=None,
         next_action['summary_ids'] = list(summary_ids)
     if result['status'] == 'unknown':
         result['next_action'] = next_action
-    if destination is not None:
+    if export is None and destination is not None:
         export = export_report(destination, result)
+    if export is not None:
         if export['status'] != 'written':
             export['next_action'] = next_action
         result['export'] = export
@@ -510,6 +534,9 @@ def registered_launch(request_id, *, workflow=None, readback=False, report=None,
 class _LaunchArguments(argparse.ArgumentParser):
     def error(self, message):
         raise ExecutorRefusal('invalid_launch_request')
+
+
+_INVALID_REPORT = object()
 
 
 def main(operation, argv):
@@ -590,17 +617,20 @@ def main(operation, argv):
                     raise ExecutorRefusal('invalid_launch_request')
                 summary_ids = document['summary_ids']
             if report is None and 'report' in document:
-                if type(document['report']) is not str:
-                    raise ExecutorRefusal('invalid_report_destination')
-                report = document['report']
-            if 'base_dir' in document:
-                if base_dir is not None or type(document['base_dir']) is not str:
-                    raise ExecutorRefusal('invalid_report_destination')
-                base_dir = document['base_dir']
-            if 'report_default' in document:
-                if type(document['report_default']) is not str:
-                    raise ExecutorRefusal('invalid_report_destination')
+                explicit = document['report']
+                report = explicit if type(explicit) is str else _INVALID_REPORT
+            if report is None and 'report_default' in document:
                 report_default = document['report_default']
+                if type(report_default) is not str:
+                    report = _INVALID_REPORT
+                elif not Path(report_default).is_absolute() and 'base_dir' in document:
+                    specified_base = document['base_dir']
+                    if base_dir is not None or type(specified_base) is not str:
+                        report = _INVALID_REPORT
+                    else:
+                        base_dir = specified_base
+            if report is _INVALID_REPORT and operation != 'launch-status':
+                raise ExecutorRefusal('invalid_report_destination')
         result = registered_launch(identifier, workflow=workflow, readback=operation == 'launch-status',
                                    report=report, revision=revision, summary_ids=summary_ids,
                                    report_default=report_default, base_dir=base_dir)

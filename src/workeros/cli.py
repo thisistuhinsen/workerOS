@@ -30,7 +30,8 @@ Choose how to use WorkerOS:
   workeros help file      Use the Python API or pass an open file
 
 Host setup and recovery:
-  workeros roles guide          Draft a role profile in your terminal
+  workeros help managed         Set up or use an approved guarded workflow
+  workeros roles guide          Draft a role declaration in your terminal
   workeros help formats         Use JSON or YAML role profiles
   workeros managed reconcile    Check an interrupted setup
 
@@ -48,7 +49,11 @@ Recovery: https://github.com/thisistuhinsen/workerOS/blob/v0.8.0/docs/support.md
 
 Run from the directory containing the independently verified wheel. Expected:
 hello, then job: exited 0. Python 3.11+ on Linux or Ubuntu WSL2 is supported;
-native Windows and macOS are not supported by the controller. For pip, uv,
+on Windows, install and run the controller inside Ubuntu WSL2.
+
+For a guarded workflow, use the separately verified Linux x86-64 wheel
+with its bundled runtime on glibc 2.38 or newer. On other Linux systems,
+use the plain wheel for local jobs. For pip, uv,
 npm, Go, Cargo, Conan and Maven, start with the project install guide and
 choose the instructions for your version:
 Stable v0.7.0 guide: https://github.com/thisistuhinsen/workerOS/blob/v0.7.0/docs/install.md
@@ -117,16 +122,34 @@ https://github.com/thisistuhinsen/workerOS/blob/v0.8.0/docs/host-preflight.md#gr
 If a result is unknown, use recover on the exact plan; do not repeat the grant.
 Role labels and ACL readback do not qualify an independent observer.
 See docs/host-preflight.md for the schema, limits and next steps.''',
- 'managed': '''Managed setup and recovery
+ 'managed': '''Run an approved guarded workflow
 
-  workeros managed apply-profile --preview < profile.json
-  workeros managed apply-profile < profile.json
-  workeros managed profile-status PROFILE REVISION
+  workeros managed run-approved --workflow NAME --request-id ID
+  workeros managed launch-status --workflow NAME --request-id ID
+  workeros managed launch-status --workflow NAME --revision REVISION --request-id ID --report FILE
+
+Use an administrator-approved workflow and a fresh request ID for each
+new job. JSON, YAML and the Python API use the same workflow and ID. If
+the result is unknown, use launch-status with the original ID. You can
+export an authorized result to a new caller-owned file.
+
+From the trusted administrator installation, after preparing the approved
+guard, identities, executable and original resources:
+
+  workeros managed apply-profile --provision-managed --preview < bundle.json
+  workeros managed apply-profile --provision-managed < bundle.json
+  workeros managed profile-status --registered-managed PROFILE REVISION
   workeros managed revoke-profile PROFILE REVISION
 
-Apply-profile validates, stores and reads back an approved local profile.
-Include the host's pinned appointments in the profile to register them together.
-Use --format yaml with optional PyYAML for YAML input. Preview writes no record.
+Preview is optional. Apply reads back the exact registration, starts no
+worker and reports whether the pins matched. Use profile-status to resolve
+an incomplete apply. An enrolled caller needs no administrator prompt for
+each approved request. Use a new approved revision to change access, and
+revoke the exact previous revision to deny future uses.
+
+For a local declaration without guarded registration, use
+apply-profile < profile.json. Use --format yaml with optional PyYAML for
+YAML input.
 The commission-apply and commission-status aliases remain available.
 
 Include one approved `grant` for `named_uid_read_acl`, or a `grants` list
@@ -160,9 +183,6 @@ and independent evidence separately.
   workeros managed serve-provider --config-fd FD --listen-fd FD
   workeros managed run-approved --request-id ID
   workeros managed launch-status --request-id ID
-  workeros managed run-approved --workflow NAME --request-id ID
-  workeros managed launch-status --workflow NAME --request-id ID
-  workeros managed launch-status --workflow NAME --request-id ID --report FILE
   workeros managed serve-launch --listen-fd FD
   workeros managed serve-launch --commissioned WORKFLOW
   workeros managed serve-guard --commissioned
@@ -172,7 +192,7 @@ and independent evidence separately.
 Preview reads configuration without connecting. Check-bindings asks the
 commissioned host to verify exact bindings before any setup record or start.
 Commissioned activation serves an existing approved workflow. The host
-manager must supply the registered roles and retain their original resources.
+manager and appointed owners must supply the live registered resources.
 Use --report FILE to save a caller-owned copy without overwriting an existing
 file. If export fails, use launch-status and the same request ID.
 For multi-check setup, add --max-requests 16 to the provider command. The
@@ -576,6 +596,11 @@ def _installed_version():
 
 def _render_help(topic):
     help_text = _HELP[topic]
+    if topic in ('install', 'managed'):
+        name = 'install-0.8.0.md' if topic == 'install' else 'guarded-walkthrough.md'
+        guide = Path(sys.prefix) / 'share/workeros/docs' / name
+        if guide.is_file():
+            help_text += f'\n\nInstalled guide: {shlex.quote(str(guide))}'
     if topic == 'start':
         return help_text.replace('{version}', _installed_version())
     if topic == 'file':

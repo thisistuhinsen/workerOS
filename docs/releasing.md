@@ -6,34 +6,28 @@ The release workflow builds packages with a read-only token. A separate job gets
 
 1. Update the package versions together and review the public source. Copy the candidate's full commit SHA.
 2. On the canonical repository's default `main`, run [GitHub release](https://github.com/thisistuhinsen/workerOS/blob/main/.github/workflows/release.yml) with that SHA, the committed version without `v`, and `publish` unchecked. The workflow records the asset checksums and stores the candidate as a GitHub Actions artifact.
-3. Review the exact artifact, install its packages in fresh consumers, and review the workflow and public documentation again. For a local pass on Linux x86-64 with the same build tools, pick two unused paths and run:
+3. Review the exact artifact, install its packages in fresh consumers, and review the workflow and public documentation again. To reproduce locally, use Linux x86-64 with glibc 2.38+, Docker, Python 3.12, Node.js 24.22.3, Temurin 25 and Maven. Install the workflow's Python tools into a dedicated environment and use unused output directories:
 
    ```sh
+   python3.12 -m venv .release-venv
+   . .release-venv/bin/activate
+   python -m pip install 'build==1.3.0' 'setuptools==80.10.2' 'wheel==0.45.1' \
+     'packaging==26.4' 'pyproject_hooks==1.3.3' 'uv==0.13.9' 'conan==2.34.0' 'cmake==4.3.0'
    bash scripts/owned-runtime/produce-owned-bwrap.sh ./reviewed-runtime
    bash scripts/build-release.sh --owned-runtime-dir ./reviewed-runtime ./release-assets
    ```
 
-   The producer verifies the pinned upstream source and Ubuntu packages, builds in a network-disabled container and checks the output against the approved ELF and license hashes. The release build compares two clean builds and checks packaged entry points. An exact byte comparison assumes the same packaging toolchain and `SOURCE_DATE_EPOCH`.
+   The producer verifies the pinned upstream source and Ubuntu packages, builds in a network-disabled container and checks the output against the approved ELF and license hashes. The release build compares two clean builds and checks packaged entry points. Compare wheel hashes using the workflow's setuptools and wheel versions, its default `SOURCE_DATE_EPOCH` and the same build environment. A different ZIP generator can change the hash even when the installed modules match.
 
 The v0.8.0 candidate's manifest covers the plain Python wheel, Linux x86-64 wheel with the owned runtime, Python sdist, npm tarball, Maven JAR and POM, and Conan recipe archive. The Linux wheel includes the upstream Bubblewrap license, the exact libcap notice, and the [source and build provenance](../scripts/owned-runtime/PROVENANCE.md). Go and Cargo consume the same reviewed source tag. The [Git consumer check](https://github.com/thisistuhinsen/workerOS/blob/main/scripts/check-git-consumers.sh) verifies a disposable tag at the exact candidate commit and launches both external consumers with the built wheel. The GitHub release job publishes the exact tested artifact from its build job.
 
-### Package names in a branded candidate
+### Verify the install paths
 
-The 0.7.0 offline bundle uses `workeros` for the Python distribution, npm
-package, and release filenames. The v0.4.0 release retains its original
-assets. The 0.7.0 tag inside the bundle is for local source consumption.
-The release workflow acts on a separately authorized protected main commit.
-
-- **pip and uv.** Install the branded wheel in a fresh environment and update
-  the dependency declaration to `workeros`. Keep `import worker_handoff`.
-  Both distributions install the same module paths, so use separate
-  environments for the two packages.
-- **npm.** Import `workeros` after installing the branded tarball. To keep a
-  consumer's existing imports while migrating, follow the
-  [verified npm alias steps](../node/README.md) with the same local tarball.
-- **Other packages.** The Maven and Conan downloads use branded filenames
-  and retain the published package coordinates. The Cargo package and Go
-  module and import paths stay compatible with existing manifests.
+Use the [v0.8.0 install guide](install-0.8.0.md) for the current distribution
+names, import paths, package coordinates and platform checks. Its prepared
+offline bundle supports a clean install before publication. Use the
+[tagged v0.7.0 guide](https://github.com/thisistuhinsen/workerOS/blob/v0.7.0/docs/install.md)
+to verify or restore that release.
 
 The offline handoff includes the release checksums, the exact source bundle
 and separate Go and Cargo resolution receipts. After an authorized public

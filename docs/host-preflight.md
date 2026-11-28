@@ -436,8 +436,10 @@ absolute `base_dir` or an absolute default. Python callers can supply
 working directory.
 
 The caller writes the copy with its own permissions after getting the result.
-WorkerOS refuses an elevated caller's export request before dispatch. Use your
-ordinary account. WorkerOS leaves existing files intact and keeps the
+Use your ordinary account for export. A fresh launch with an ineligible
+export request is refused before dispatch. For an existing request, the
+authorized lookup still returns its outcome or an explicit unknown, alongside
+the export failure. WorkerOS leaves existing files intact and keeps the
 destination out of the privileged launch request. The copy has at most
 owner read/write permissions and contains only the result that account
 may already read. The manager's retained receipt remains authoritative.
@@ -476,13 +478,15 @@ record and an unauthorized lookup return the same unavailable result.
 
 Add `--summary-id` for each other request to include, or supply
 `summary_ids` in JSON/YAML or Python. The count covers that explicit set
-and the primary request, once per ID. If any requested record is unavailable
-to the caller or belongs to a different role or resource selection, the
-count is unavailable. Archived evidence carries no current activity claim. An approved guard-only
+and the primary request, once per ID. A `partial` result reports the number
+of distinct requested IDs and the number backed by readable, verified
+receipts for the same role and scope. Unavailable and unentitled IDs are
+omitted without identifying them. If available, the first and last terminal
+observations are two records on the same clock. Continuous time coverage
+and current activity remain unavailable from this archive. A guard-only
 record may describe exit and cleanup while the effect stays `unknown`.
-Counts cover only the explicit, authorized archive set and report categories
-without coverage as unavailable. They do not show current activity across
-other workflows or workers.
+Use the live same-ID status for an authenticated cgroup observation, when
+available. Its activity label reflects the displayed observation time.
 
 ### Verify an independent result for a guarded workflow
 
@@ -1499,12 +1503,14 @@ bundle. Once these inputs are ready, run:
 ```sh
 workeros managed apply-profile --provision-managed --preview < bundle.json
 workeros managed apply-profile --provision-managed < bundle.json
-workeros managed profile-status --registered-managed PROFILE REVISION
 ```
 
-Preview checks the configuration before writing. First apply installs
-absent fixed files and records their canonical digests in the approved
-revision. Guarded launch requires those pins. A changed setup or executor requires a new approved
+Run these from the trusted administrator installation. Preview is optional
+and writes nothing. Apply installs absent fixed files, records their
+canonical digests and reads back the approved revision. If the result is
+incomplete or lost, use
+`workeros managed profile-status --registered-managed PROFILE REVISION`.
+Guarded launch requires the verified pins. A changed setup or executor requires a new approved
 revision, including changes to allowed callers. Historical access uses the
 pinned executor and result rights after revocation.
 
@@ -1594,10 +1600,9 @@ umask 077
 python -I "$example" draft spec.json > bundle.draft.json
 ```
 
-The draft prints the bundle. The administrator first previews it, then applies
-the same reviewed bytes and captures the status. Set `profile`, `revision`,
-and `workflow` to the chosen names, and `guard_journal` to the guard's private
-journal directory.
+The draft prints the bundle. The administrator may preview it, then applies
+the same reviewed bytes and captures the verified apply receipt. Set
+`workflow` to the chosen name and `guard_journal` to the guard's private journal directory.
 
 For example, when an administrator has placed the verified install at
 `/opt/workeros-qual/venv` and the reviewed bundle at
@@ -1605,7 +1610,7 @@ For example, when an administrator has placed the verified install at
 
 ```sh
 sudo -- /bin/sh -c 'exec /opt/workeros-qual/venv/bin/workeros managed apply-profile --provision-managed --preview < /etc/workeros/approved-role.json'
-sudo -- /bin/sh -c 'exec /opt/workeros-qual/venv/bin/workeros managed apply-profile --provision-managed < /etc/workeros/approved-role.json'
+sudo -- /bin/sh -c 'umask 077; set -C; exec /opt/workeros-qual/venv/bin/workeros managed apply-profile --provision-managed < /etc/workeros/approved-role.json > /etc/workeros/approved-role.status.json'
 ```
 
 The OS handles administrator authentication. Ordinary callers use the
@@ -1618,12 +1623,11 @@ scoped worker.
 
 ```sh
 # Run inside the trusted administrator shell.
-workeros managed profile-status --registered-managed "$profile" "$revision" > status.json
-python -I "$example" guard bundle.draft.json status.json "$workflow" \
+python -I "$example" guard /etc/workeros/approved-role.json /etc/workeros/approved-role.status.json "$workflow" \
   --journal "$guard_journal" > workeros-guard.json
 ```
 
-The guard step matches the bundle to the captured status pins and reads the
+The guard step matches the bundle to the verified apply receipt and reads the
 identity of the administrator's role-store lock at `/var/lib/workeros`.
 Run it in the administrator's trusted environment with access to that
 store. Deliver `workeros-guard.json` and the matching setup and executor files

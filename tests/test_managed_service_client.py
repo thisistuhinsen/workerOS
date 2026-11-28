@@ -137,13 +137,16 @@ class ManagedServiceClientTest(TestCase):
         with roles_cli._store(create=True):
             pass
         private_id = 'b' * 64
-        for identifier, reader, key in ((private_id, self.other_uid, '3' * 64),
-                                        (self.request_id, self.uid, '4' * 64)):
+        second_id = 'c' * 64
+        for identifier, reader, key, terminal_ns in ((private_id, self.other_uid, '3' * 64, 99),
+                                                     (second_id, self.uid, '5' * 64, 7),
+                                                     (self.request_id, self.uid, '4' * 64, 2)):
             report = {'unit': f'workeros-{key}.service', 'invocation_id': '5' * 32,
                       'scope_sha256': selection['scope_sha256'], 'group_empty': True, 'handles_closed': True,
-                      'lifecycle': {'clock_id': 'fixture-clock', 'start_ns': 1, 'terminal_ns': 2,
-                                    'terminal_disposition': 'exited', 'terminal_status': 0, 'empty_ns': 3,
-                                    'retired_ns': 4, 'handles_closed_ns': 4,
+                      'lifecycle': {'clock_id': 'fixture-clock', 'start_ns': 1, 'terminal_ns': terminal_ns,
+                                    'terminal_disposition': 'exited', 'terminal_status': 0,
+                                    'empty_ns': terminal_ns + 1, 'retired_ns': terminal_ns + 2,
+                                    'handles_closed_ns': terminal_ns + 2,
                                     'cgroup': {'device': 7, 'inode': 19, 'mount_id': 25}}}
             archived = retain_history({**request, 'request_id': identifier}, reader, [reader], {
                 'status': 'unknown', 'effect': 'unknown', 'code': 'service_terminal_reported',
@@ -183,6 +186,23 @@ class ManagedServiceClientTest(TestCase):
                 self.assertEqual(future.result(timeout=4), 0)
         native.assert_not_called()
         launch.assert_not_called()
+        Path(self.endpoint).unlink()
+
+        def summary(identifiers):
+            reply, _ = self.exchange(managed_service_client.serve_connection, invoke=lambda:
+                managed_service_client.request_service(self.workflow, self.request_id, readback=True,
+                                                       revision=revision, summary_ids=identifiers))
+            self.assertEqual(reply['provider_report'], archived['provider_report'])
+            return reply['summary']
+
+        complete = summary([second_id, self.request_id, second_id])
+        self.assertEqual((complete['status'], complete['counts']['unknown']), ('reported', 2))
+        self.assertNotIn('coverage', complete)
+        partial = summary([private_id, second_id, second_id])
+        self.assertEqual(partial, summary(['0' * 64, second_id, second_id]))
+        self.assertEqual(partial, {**complete, 'status': 'partial', 'code': 'verified_archive_partial',
+                                  'coverage': {'requested': 3, 'counted': 2, 'terminal_observations': {
+                                      'clock_id': 'fixture-clock', 'first_ns': 2, 'last_ns': 7}}})
 
     def test_commissioned_slots_require_exact_workflow_and_operation_entitlement(self):
         other = 'inventory-audit'
@@ -993,14 +1013,15 @@ class ManagedServiceClientTest(TestCase):
             key = verified['request_id']
             call = lambda summary: managed_executor.registered_launch(
                 key, workflow=self.workflow, revision=old_revision, readback=True, summary_ids=summary)
-            for requested, count in ((None, None), ([key, key], 1), (['0'*64], None)):
+            for requested, summary_status in ((None, None), ([key, key], 'reported'), (['0'*64], 'partial')):
                 with self.subTest(summary=requested):
                     archived, _ = self.exchange(lambda connection: managed_service_client.serve_connection(
                         connection, history_only=True), invoke=lambda: call(requested))
                     self.assertEqual(archived['history'], verified['history'])
                     self.assertEqual(archived['receipt_sha256'], verified['receipt_sha256'])
                     if requested is not None:
-                        self.assertEqual(archived['summary']['verified_count'], count)
+                        self.assertEqual(archived['summary']['verified_count'], 1)
+                        self.assertEqual(archived['summary']['status'], summary_status)
             doc = {'version': 1, 'workflow': self.workflow, 'revision': old_revision,
                    'request_id': key, 'summary_ids': [key]}
             lookup = {

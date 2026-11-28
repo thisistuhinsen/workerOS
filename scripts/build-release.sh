@@ -93,7 +93,9 @@ build_one() {
     done
     mkdir -p -- "$staging/python/native/tests" "$staging/python/scripts"
     cp -R -- "$root/native/tests/c" "$root/native/tests/cpp" "$staging/python/native/tests/"
-    cp -- "$root/scripts/check-strict-custody-linux.py" "$staging/python/scripts/"
+    cp -- "$root/scripts/check-strict-custody-linux.py" "$root/scripts/package-owned-bwrap.py" \
+        "$staging/python/scripts/"
+    cp -R -- "$root/scripts/owned-runtime" "$staging/python/scripts/"
     find "$staging/python" -type d \( -name '*.egg-info' -o -name __pycache__ \) \
         -prune -exec rm -rf -- {} +
 

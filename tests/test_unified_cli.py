@@ -1,6 +1,6 @@
 """Installed unified entry points; YAML loader is optional and fixture-only."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import errno
 from hashlib import sha256
 from importlib.metadata import version
@@ -91,6 +91,30 @@ class UnifiedCliTest(unittest.TestCase):
                           ('workeros-demo',['--','/usr/bin/printf','hello\n'])):
             result=self.call(name,args); self.assertEqual(result.returncode,0,result.stderr); outputs.append(result.stdout)
         self.assertEqual(outputs,['hello\njob: exited 0\n']*3)
+
+    def test_platform_refusal_precedes_controller_import(self):
+        import _workeros_console as console
+
+        for entry in (console.main, console.config, console.demo, console.managed,
+                      console.owner_access, console.roles):
+            with self.subTest(entry=entry.__name__):
+                stderr = StringIO()
+                with patch.object(sys, 'platform', 'win32'), patch.object(
+                        console, 'import_module', side_effect=AssertionError('started Linux controller')), redirect_stderr(stderr):
+                    self.assertEqual(entry(), 2)
+                self.assertIn('Ubuntu WSL2', stderr.getvalue())
+
+    def test_installed_help_directs_to_guarded_and_ordinary_guides(self):
+        for topic, filename, command in (
+                ('install', 'install-0.8.0.md', 'glibc 2.38'),
+                ('managed', 'guarded-walkthrough.md', 'apply-profile --provision-managed < bundle.json')):
+            with self.subTest(topic=topic):
+                result = self.call('workeros', ['help', topic])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(command, result.stdout)
+                installed = Path(sys.prefix) / 'share/workeros/docs' / filename
+                if installed.is_file():
+                    self.assertIn(str(installed), result.stdout)
 
     def test_version_flag_and_structured_run_output(self):
         version=self.call('workeros',['--version'])

@@ -123,16 +123,43 @@ def _response(result, request):
             raise ValueError('unbound service history')
     if 'summary' in result:
         summary = result['summary']
-        _fields(summary, ('version', 'basis', 'liveness', 'status', 'code', 'verified_count'), ('counts',))
+        _fields(summary, ('version', 'basis', 'liveness', 'status', 'code', 'verified_count'), ('counts', 'coverage'))
         count = summary['verified_count']
         if ('summary_ids' not in request or result.get('history', {}).get('status') != 'recorded'
                 or type(summary['version']) is not int or summary['version'] != 1
                 or (summary['basis'], summary['liveness']) != ('verified_archived_requests', 'unavailable')):
             raise ValueError('unbound historical summary')
         requested = len({request['request_id'], *request['summary_ids']})
+        counted = requested
+        partial = (summary['status'], summary['code']) == ('partial', 'verified_archive_partial')
+        if partial != ('coverage' in summary):
+            raise ValueError('unexpected historical coverage')
+        if partial:
+            coverage = summary['coverage']
+            _fields(coverage, ('requested', 'counted'), ('terminal_observations',))
+            counted = coverage['counted']
+            if (type(coverage['requested']) is not int or coverage['requested'] != requested
+                    or type(counted) is not int or not 1 <= counted < requested or 'counts' not in summary):
+                raise ValueError('invalid partial historical coverage')
+            if 'terminal_observations' in coverage:
+                from .result_summary import archived_terminal_sample
+
+                times = coverage['terminal_observations']
+                _fields(times, ('clock_id', 'first_ns', 'last_ns'))
+                _name(times['clock_id'])
+                first, last = times['first_ns'], times['last_ns']
+                _unsigned(first)
+                _unsigned(last)
+                primary = archived_terminal_sample(result)
+                if (primary is None or primary[0] != times['clock_id'] or not first <= primary[1] <= last
+                        or counted == 1 and first != last):
+                    raise ValueError('unbound historical observations')
         if (summary['status'], summary['code']) == ('reported', 'verified_archive_count'):
             if type(count) is not int or not (0 if 'counts' in summary else 1) <= count <= requested:
                 raise ValueError('invalid historical count')
+        elif partial:
+            if type(count) is not int or not 0 <= count <= counted:
+                raise ValueError('invalid partial historical count')
         elif (summary['status'], summary['code'], count) != ('unavailable', 'verified_archive_unavailable', None):
             raise ValueError('invalid historical summary')
         if 'counts' in summary:
@@ -141,9 +168,9 @@ def _response(result, request):
             recorded = tuple(coverage[key] for key in ('completed', 'failed', 'unknown'))
             if any(coverage[key] is not None for key in ('active', 'settling', 'refused')):
                 raise ValueError('archive has no current or refused coverage')
-            if summary['status'] == 'reported':
+            if summary['status'] in ('reported', 'partial'):
                 if (any(type(number) is not int or number < 0 for number in recorded)
-                        or recorded[0] != count or sum(recorded) != requested):
+                        or recorded[0] != count or sum(recorded) != counted):
                     raise ValueError('invalid historical coverage')
             elif any(number is not None for number in recorded):
                 raise ValueError('unavailable archive coverage')

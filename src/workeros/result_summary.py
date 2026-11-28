@@ -1,6 +1,6 @@
 """Project a count over the authorized part of a finite historical result set."""
 
-from .managed_launch import _digest
+from .managed_launch import _digest, _unsigned
 from .recording import _name
 from .result_export import RESULT_VERSION
 
@@ -33,7 +33,21 @@ def _archived_proof(result):
     return None
 
 
-def summarize_archived_results(results, *, profile, revision, workflow, role, scope_sha256):
+def archived_terminal_sample(result):
+    """Return the observed terminal tick from one verified archived lifecycle."""
+    try:
+        service = result['service'] if result['code'] == 'independent_service_result_verified' else (
+            result['provider_report']['service'])
+        lifecycle = service['lifecycle']
+        clock, tick = lifecycle['clock_id'], lifecycle['terminal_ns']
+        _name(clock)
+        _unsigned(tick)
+        return clock, tick
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def summarize_archived_results(results, *, profile, revision, workflow, role, scope_sha256, requested_count=None):
     """Count available historical evidence for one pinned selection.
 
     The caller supplies only historical responses already authorized and
@@ -78,7 +92,8 @@ def summarize_archived_results(results, *, profile, revision, workflow, role, sc
         except (KeyError, TypeError, ValueError):
             return unavailable
         invocation_key = proof[0]
-        if (requests.setdefault(request_id, (proof, state)) != (proof, state)
+        row = proof, state, archived_terminal_sample(result)
+        if (requests.setdefault(request_id, row) != row
                 or invocation_requests.setdefault(invocation_key, request_id) != request_id):
             # Conflicting correlations in the selected archive do not
             # establish a count. Never choose one receipt by arrival order.
@@ -86,7 +101,16 @@ def summarize_archived_results(results, *, profile, revision, workflow, role, sc
     if not requests:
         return unavailable
     counts = {**counts, 'completed': 0, 'failed': 0, 'unknown': 0}
-    for _, state in requests.values():
+    for _, state, _ in requests.values():
         counts[state] += 1
+    if requested_count is not None and len(requests) < requested_count:
+        coverage = {'requested': requested_count, 'counted': len(requests)}
+        samples = [sample for _, _, sample in requests.values()]
+        if all(sample is not None for sample in samples) and len({sample[0] for sample in samples}) == 1:
+            ticks = [sample[1] for sample in samples]
+            coverage['terminal_observations'] = {'clock_id': samples[0][0], 'first_ns': min(ticks),
+                                                 'last_ns': max(ticks)}
+        return {**summary, 'status': 'partial', 'code': 'verified_archive_partial',
+                'verified_count': counts['completed'], 'counts': counts, 'coverage': coverage}
     return {**summary, 'status': 'reported', 'code': 'verified_archive_count',
             'verified_count': counts['completed'], 'counts': counts}

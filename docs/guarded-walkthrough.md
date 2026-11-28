@@ -143,7 +143,8 @@ fi
 ```
 
 Create a draft from those actual identities and the verified executable
-and wheel. Review the draft and preview before running the apply command.
+and wheel. Review the draft before applying it. The preview is optional and
+does not write configuration or start a worker.
 
 ```sh
 "$py" -I - "$p" "$wheel" "$wheel_sha" "$deadline" "$expires" "$metered" > "$p/spec.json" <<'PY'
@@ -195,8 +196,7 @@ PY
 profile=diagnostic-reports
 revision=r1
 workflow=write-health-record
-"$wos" managed apply-profile --provision-managed < "$p/approved.json"
-"$wos" managed profile-status --registered-managed "$profile" "$revision" > "$p/status.json"
+"$wos" managed apply-profile --provision-managed < "$p/approved.json" > "$p/status.json"
 pending=$(mktemp -d "$p/commission/pending.XXXXXXXX")
 chgrp wo-demo-guard "$pending"
 chmod 0750 "$pending"
@@ -207,6 +207,11 @@ chmod 0640 "$pending/workeros-guard.json"
 install -m 0640 -g wo-demo-guard /etc/workeros/managed-setup.json "$pending/workeros-setup.json"
 install -m 0640 -g wo-demo-guard /etc/workeros/launch-executor.json "$pending/workeros-executor.json"
 ```
+
+The apply command reads back the protected registration before reporting
+`configured`. The guard draft consumes that same receipt. If apply reports
+`incomplete` or its reply is lost, use `profile-status --registered-managed`
+with the same profile and revision before attempting any further change.
 
 ## Activate and run under the appointed caller
 

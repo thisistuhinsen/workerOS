@@ -428,6 +428,9 @@ def _commission_document(argv, *, acl_registrations):
     if result['status'] == 'file_acl_verified':
         result['next_action'] = ('Use managed profile-status to check this revision or '
                                  'managed revoke-profile to remove its ACLs before expiry or uninstall.')
+    elif result['status'] == 'configured' and result.get('local_client_routing') == 'verified':
+        result['next_action'] = ('Use this verified receipt to activate the commissioned host endpoints. '
+                                 'After activation, an enrolled caller can use managed run-approved.')
     elif result['status'] == 'configured':
         result['next_action'] = (
             'Use the managed host to verify live bindings and independent provider evidence.'
@@ -444,6 +447,12 @@ def _commission_document(argv, *, acl_registrations):
     elif result.get('code') == 'process_scoped_enforcement_unavailable':
         result['next_action'] = ('Use an authorized supervisor with executable-bound enforcement. '
                                  'The named-file ACL applies to the approved UID across its processes.')
+    elif result.get('code') == 'administrator_required':
+        result['next_action'] = ('Use the trusted WorkerOS installation from the operating system administrator '
+                                 'account. See workeros help managed.')
+    elif result.get('code') in ('owned_bubblewrap_platform_unsupported', 'owned_bubblewrap_glibc_unsupported'):
+        result['next_action'] = ('Use the verified Linux x86-64 wheel on a host with glibc 2.38 or newer. '
+                                 'See workeros help install.')
     elif result.get('code') == 'yaml_dependency_missing':
         result['next_action'] = 'Install optional PyYAML in the trusted WorkerOS environment or use JSON.'
     print(json.dumps(result, separators=(',', ':'), sort_keys=True))

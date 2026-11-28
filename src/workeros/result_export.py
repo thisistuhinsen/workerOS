@@ -18,9 +18,10 @@ def report_path(value):
         if (type(name) is not str or not name or '\0' in name
                 or name.rsplit('/', 1)[-1] in ('', '.', '..')):
             raise ValueError('invalid_report_destination')
+        os.fsencode(name)
         path = Path(name)
         return path if path.is_absolute() else Path.cwd() / path
-    except (OSError, TypeError) as exc:
+    except (OSError, TypeError, UnicodeError) as exc:
         raise ValueError('invalid_report_destination') from exc
 
 
@@ -33,9 +34,10 @@ def default_report_path(value, base_dir):
         base = Path(base_dir)
         if not base.is_absolute() or '\0' in str(base):
             raise ValueError('invalid_report_destination')
+        os.fsencode(base)
         report_path(value)
         return base / path
-    except TypeError as exc:
+    except (TypeError, UnicodeError) as exc:
         raise ValueError('invalid_report_destination') from exc
 
 

@@ -111,14 +111,67 @@ class ResultExportTest(unittest.TestCase):
             status, result, _ = self.invoke(*args, '--report', 'override.json')
             self.assertEqual((status, result['export']['status']), (0, 'written'))
             self.assertTrue(Path('override.json').is_file())
+            document.write_text(json.dumps({**keys, 'report_default': [], 'base_dir': {}}))
+            status, result, _ = self.invoke(*args, '--report', 'explicit.json')
+            self.assertEqual((status, result['export']['status']), (0, 'written'))
+            self.assertTrue(Path('explicit.json').is_file())
             body = json.dumps({**keys, 'report_default': 'saved.json'}).encode()
             status, result, _ = self.invoke('--format', 'json', document=body)
-            self.assertEqual((status, result['code']), (1, 'invalid_report_destination'))
+            self.assertEqual((status, result['effect'], result['export']['code']),
+                             (1, 'dispatched', 'invalid_report_destination'))
             record = managed_executor.registered_launch(self.request_id, workflow=self.workflow,
                        readback=True, report_default='from-python.json', base_dir=profile)
             self.assertEqual(record['export']['status'], 'written')
             self.assertTrue((profile / 'from-python.json').is_file())
-            self.assertEqual(operation.call_count, 3)
+            self.assertEqual(operation.call_count, 5)
+
+    def test_invalid_or_ineligible_export_preserves_authorized_status(self):
+        followup = {'operation': 'launch-status', 'workflow': self.workflow, 'request_id': self.request_id}
+        with patch.object(managed_executor, '_registered_launch', return_value=self.terminal) as lookup, patch.object(
+                result_export, 'export_report') as export:
+            for options in ({'report': ''}, {'report': '\ud800'}, {'report_default': 'report.json', 'base_dir': '.'},
+                            {'report_default': 'report.json', 'base_dir': '/tmp/\ud800'}):
+                with self.subTest(options=options):
+                    result = managed_executor.registered_launch(self.request_id, workflow=self.workflow,
+                                                               readback=True, **options)
+                    self.assertEqual(result, {'version': 1, 'request_id': self.request_id, 'workflow': self.workflow,
+                                              **self.terminal, 'export': {'status': 'failed',
+                                              'code': 'invalid_report_destination', 'next_action': followup}})
+            with patch.object(result_export, 'can_export', return_value=False):
+                result = managed_executor.registered_launch(self.request_id, workflow=self.workflow, readback=True,
+                                                             report=self.directory / 'no.json')
+                self.assertEqual(result['effect'], 'dispatched')
+                self.assertEqual(result['export'], {'status': 'failed', 'code': 'unprivileged_report_caller_required',
+                                                    'next_action': followup})
+            self.assertEqual(lookup.call_count, 5)
+            self.assertTrue(all(call.args == (self.request_id, self.workflow, True) for call in lookup.call_args_list))
+            export.assert_not_called()
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_bad_report_metadata_keeps_same_id_archive_unknown(self):
+        from workeros import managed_service_client
+
+        revision = 'review-1'
+        keys = {'version': 1, 'workflow': self.workflow, 'request_id': self.request_id, 'revision': revision}
+        archive = {'status': 'unknown', 'effect': 'unknown', 'code': 'service_history_unavailable'}
+        followup = {'operation': 'launch-status', 'workflow': self.workflow, 'request_id': self.request_id,
+                    'revision': revision}
+        flags = ('--workflow', self.workflow, '--request-id', self.request_id, '--revision', revision, '--report', '')
+        with patch.object(managed_service_client, 'request_service', return_value=archive) as lookup, patch.object(
+                result_export, 'export_report') as export:
+            for argv, document in [(flags, b''), (('--format', 'json'), json.dumps({**keys, 'report': None}).encode()),
+                                   (('--format', 'json'), json.dumps({**keys, 'report_default': 'report.json',
+                                                                     'base_dir': False}).encode())]:
+                with self.subTest(argv=argv, document=document):
+                    status, result, diagnostics = self.invoke(*argv, document=document)
+                    self.assertEqual(status, 1)
+                    self.assertEqual(result, {'version': 1, 'workflow': self.workflow, 'request_id': self.request_id,
+                                              **archive, 'next_action': followup, 'export': {'status': 'failed',
+                                              'code': 'invalid_report_destination', 'next_action': followup}})
+                    self.assertIn(self.request_id, diagnostics)
+            self.assertEqual(lookup.call_count, 3)
+            lookup.assert_called_with(self.workflow, self.request_id, readback=True, revision=revision, summary_ids=None)
+            export.assert_not_called()
 
     def test_report_path_refuses_before_dispatch_when_invalid_or_privileged(self):
         with patch.object(managed_executor, '_registered_launch') as operation:

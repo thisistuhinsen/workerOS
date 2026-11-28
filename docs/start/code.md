@@ -1,14 +1,15 @@
 # Use WorkerOS in code
 
-Start a job from Python, or add a reader to a worker that needs an open
-file. The Node.js, C, C++, Go, Rust and Java packages read inputs a
-launcher passes to them. Applications in those languages can also call
-the installed `workeros` executable as a separate process.
+[Run hello from Python](#run-hello-from-python) on published v0.7.0 or
+[use the v0.8.0 API](#run-hello-from-python-v080) with a verified install.
+To pass an already-open file into a worker, try the
+[v0.8.0 reader samples](#give-a-worker-an-open-file-v080). To start or check
+a commissioned workflow, use the [application examples](#call-an-approved-workflow-from-code).
 
 ## Run hello from Python
 
 From the Linux or Ubuntu WSL2 folder where you ran
-[the published hello example](../../README.md#install-and-run), paste:
+[the published hello example](https://github.com/thisistuhinsen/workerOS/blob/v0.7.0/README.md#install-and-run), paste:
 
 ```sh
 .venv-0.7.0/bin/python -I - <<'PY'
@@ -88,14 +89,16 @@ example=.venv-0.8.0/share/workeros/examples/run_inherited_fd.py
 ```
 
 Look for `Python: PASSED (worker exited 0 and kept the shared offset)`.
-If either sample is missing, check that you're in the folder where you
-installed that version. If the reader reports `FAILED`, see its printed reason
-and the [troubleshooting guide](../support.md#troubleshooting).
+The installed sample also accepts `node`, `c`, `cpp`, `go`, `rust` and `java`
+as `--language` values. Install the matching toolchain first. The Java reader
+needs a 64-bit Linux guest and JDK 22 or later. If the sample is missing,
+check which environment is installed in this folder. For `FAILED` or
+`SKIPPED`, read the printed reason and the [troubleshooting guide](../support.md#troubleshooting).
 
 [Install a v0.7.0 reader](install.md#reader-packages) ·
 [Install a v0.8.0 reader](../install-0.8.0.md#package-manager-quick-reference) ·
 [Pass a file from your own Python app](../workers.md#python-apis) ·
-[Back to first run](../../README.md#install-and-run)
+[Published v0.7.0 first run](https://github.com/thisistuhinsen/workerOS/blob/v0.7.0/README.md#install-and-run)
 
 ## Call an approved workflow from code
 
@@ -110,12 +113,13 @@ same ID for readback and do not resubmit to recover an unknown result.
 Run rights and result rights can be granted separately. The operator may
 need to provide a fresh connection to the finite local listener for readback.
 
-Python uses the candidate's API. The other six examples invoke the installed
-executable without a shell, preserve its JSON stdout and diagnostic stderr,
-and return its exit code. They use only their standard libraries, with no
-separate managed client or worker reader package required. Parse stdout even
-on nonzero exit and check `status`, `effect`, and `code` before interpreting
-the receipt. An unknown or unavailable result supplies no proof of an effect.
+[Python](#python) uses the installed API. [Node.js](#nodejs), [Go](#go),
+[Java](#java), [C and C++](#c-and-c), and [Rust](#rust) call the installed
+`workeros` executable without a shell or an extra WorkerOS package. The six
+process adapters preserve JSON stdout, diagnostic stderr and the child's
+exit code. Parse the JSON when a result arrives, including on nonzero exit.
+If the executable could not start, check the adapter's diagnostic. If a
+submitted request has an unknown effect, keep its ID and read back that ID.
 
 ### Python
 

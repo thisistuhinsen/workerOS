@@ -690,6 +690,13 @@ def apply(data, *, input_sha256, preview=False, provision=False):
                                           managed_registration_pins=pins if service_grants else None,
                                           _service_grants=service_grants)
     verified = check(proposed, declaration, proposed.get('appointments', ()), pair=pair)
+    if verified['workflows']:
+        from .managed_executor import OwnedRuntimePlatformRefusal, _require_owned_bwrap_platform
+
+        try:
+            _require_owned_bwrap_platform()
+        except OwnedRuntimePlatformRefusal as exc:
+            raise roles_cli.Refusal(str(exc)) from exc
     plan = (_rotation_plan(bundle['rotate_from'], declaration, pair, client)
             if bundle is not None and 'rotate_from' in bundle else None)
     if plan is not None and any(len(roles_cli._canonical(item)) > managed_cli._LIMIT for item in (*pair, client)):

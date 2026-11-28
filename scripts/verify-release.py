@@ -115,7 +115,7 @@ def check_sdist(path, destination):
         files = {m.name.removeprefix(f"{SOURCE_NAME}/") for m in members if m.isfile()}
         core = {"LICENSE", "MANIFEST.in", "PKG-INFO", "README.md", "pyproject.toml", "setup.cfg"}
         core |= PUBLIC_DOCS | {"examples/evidence_config.json", "examples/workflow_policy.json",
-                               "src/workeros/configuration.schema.json"}
+                               "src/_workeros_console.py", "src/workeros/configuration.schema.json"}
         check(core <= files, f"missing sdist files: {sorted(core - files)}")
         fixtures = {"examples/report_worker.c", "examples/run_local_report.py",
                     "examples/run_local_workers.py", "examples/run_host_preflight.py"}
@@ -140,9 +140,9 @@ def check_wheel(path, source):
     with (source / "pyproject.toml").open("rb") as stream:
         config = tomllib.load(stream)
     data = config["tool"]["setuptools"]["data-files"]
+    data_groups = ("share/workeros/examples", "share/workeros/docs", "share/workeros/docs/start")
     data_files = {f"{SOURCE_NAME}.data/data/{group}/{Path(name).name}": name
-                  for group in ("share/workeros/examples", "share/workeros/docs")
-                  for name in data.get(group, ())}
+                  for group in data_groups for name in data[group]}
     info = f"{SOURCE_NAME}.dist-info/"
     metadata_files = {info + name for name in ("METADATA", "WHEEL", "RECORD", "top_level.txt", "entry_points.txt")}
     license_files = {info + "LICENSE", info + "licenses/LICENSE"}
@@ -151,7 +151,7 @@ def check_wheel(path, source):
         names = archive.namelist()
         validate_paths(names)
         files = set(names)
-        required = set(data_files) | metadata_files | {schema}
+        required = set(data_files) | metadata_files | {schema, "_workeros_console.py"}
         check(required <= files, "wheel omits metadata, schema or declared guides/examples")
         check(len(files & license_files) == 1, "wheel must include the MIT license")
         check("workeros/__init__.py" in files, "wheel omits the Python package")
@@ -162,15 +162,17 @@ def check_wheel(path, source):
         for member, name in data_files.items():
             check(archive.read(member) == (source / name).read_bytes(), f"installed {name} differs from source")
         check(archive.read(schema) == (source / "src" / schema).read_bytes(), "installed schema differs from source")
+        check(archive.read("_workeros_console.py") == (source / "src/_workeros_console.py").read_bytes(),
+              "installed console platform check differs from source")
         check(archive.read(f"{info}entry_points.txt").splitlines() == [
             b"[console_scripts]",
-            b"workeros = workeros.cli:main",
-            b"workeros-config = workeros.configuration_cli:main",
-            b"workeros-demo = workeros.quickstart:main",
-            b"workeros-managed = workeros.managed_cli:main",
-            b"workeros-owner-access = workeros.owner_access:main",
-            b"workeros-roles = workeros.roles_cli:main",
-            b"wos = workeros.cli:main",
+            b"workeros = _workeros_console:main",
+            b"workeros-config = _workeros_console:config",
+            b"workeros-demo = _workeros_console:demo",
+            b"workeros-managed = _workeros_console:managed",
+            b"workeros-owner-access = _workeros_console:owner_access",
+            b"workeros-roles = _workeros_console:roles",
+            b"wos = _workeros_console:main",
         ], "unexpected Python entry points")
         wheel = BytesParser().parsebytes(archive.read(f"{info}WHEEL"))
         check(wheel.get_all("Tag") == ["py3-none-any"], "wheel is not architecture-independent")

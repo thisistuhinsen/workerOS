@@ -1,20 +1,16 @@
 # Install WorkerOS 0.8.0
 
-Start with the [published v0.7.0 quickstart](../README.md#install-and-run) for a new public install.
-Use these v0.8.0 instructions only with a verified offline bundle or after that release is published.
+Before the v0.8.0 release is published, use a verified offline bundle for
+these instructions. For a public install in the meantime, use the
+[published v0.7.0 quickstart](https://github.com/thisistuhinsen/workerOS/blob/v0.7.0/docs/install.md).
 
 Use **Linux or Ubuntu in WSL2**, Python 3.11+ with venv support, and usable
-Linux pidfds for the demo. Native Windows Python can install the wheel;
-loading the controller there fails on `fcntl`. On macOS use a supported
-Linux VM. [Windows and macOS help](support.md#windows-and-macos)
+Linux pidfds for the demo. On Windows, run jobs inside Ubuntu in WSL2.
+On macOS, use a supported Linux VM. [Windows and macOS help](support.md#windows-and-macos)
 
 Ordinary local jobs need a user-owned environment and no administrator
-permissions. For a managed installation, use the administrator's approved
-environment. When your verified bundle supplies the Linux x86-64 wheel
-`workeros-0.8.0-py3-none-linux_x86_64.whl`, install that exact file instead of
-the generic wheel. Its included Bubblewrap 0.12.0 is selected automatically
-for guarded launches and requires glibc 2.38 or newer. Use that filename and
-its own checksum when following the wheel verification steps below.
+permissions. Use the [supported platform wheel](#choose-the-wheel) for
+guarded launches in an administrator-approved environment.
 
 After publication, the public route uses the [v0.8.0 GitHub release](https://github.com/thisistuhinsen/workerOS/releases/tag/v0.8.0)
 and its individual assets. Do not expect these public URLs to work before then.
@@ -50,12 +46,48 @@ The distribution is `workeros`, the Python import is `workeros`, and
 language's reader guide needs a launcher.
 
 For a copy-and-run v0.8.0 demo, start with the [Python first run](package-python.md).
-If you already have the wheel in an offline bundle, use [Offline install](#offline-install).
-To verify public downloads separately, download these two files:
+
+### Choose the wheel
+
+For ordinary work on a supported Linux host, select the generic wheel:
+
+```sh
+wheel=workeros-0.8.0-py3-none-any.whl
+```
+
+For guarded work, select the owned-runtime wheel on the host where you will
+install it. The wheel tag specifies Linux x86-64. Check glibc separately,
+including in WSL2. This block leaves the selection unset on an unsupported host.
+
+```sh
+unset wheel
+if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] &&
+   getconf GNU_LIBC_VERSION 2>/dev/null | awk '
+     $1 == "glibc" && $2 ~ /^[0-9]+\.[0-9]+$/ {
+       split($2, v, ".")
+       supported = v[1] > 2 || (v[1] == 2 && v[2] >= 38)
+     }
+     END { exit !supported }
+   '; then
+  wheel=workeros-0.8.0-py3-none-linux_x86_64.whl
+else
+  printf '%s\n' 'The owned runtime requires Linux x86-64 with glibc 2.38 or newer.' >&2
+fi
+```
+
+The platform wheel automatically selects its verified Bubblewrap 0.12.0 for
+guarded launches. No shared Bubblewrap update is needed. See the
+[guarded setup guide](guarded-walkthrough.md) for the separate host requirements.
+Use the chosen wheel and its checksum throughout the steps below.
+
+### Public download
+
+After publication, download the manifest and the chosen asset. If you already
+have a verified bundle, go straight to [Offline install](#offline-install).
 
 ```sh
 release=https://github.com/thisistuhinsen/workerOS/releases/download/v0.8.0
-wheel=workeros-0.8.0-py3-none-any.whl
+: "${wheel:?Choose a wheel first}" &&
 mkdir workeros-download-0.8.0 &&
 curl -fsSL "$release/SHA256SUMS" -o workeros-download-0.8.0/SHA256SUMS &&
 curl -fsSL "$release/$wheel" -o "workeros-download-0.8.0/$wheel"
@@ -67,26 +99,26 @@ against its named entry before creating a fresh environment.
 **Public wheel with pip**
 
 ```sh
-test ! -e .venv-0.8.0 &&
+: "${wheel:?Choose a wheel first}" && test ! -e .venv-0.8.0 &&
 (cd workeros-download-0.8.0 &&
-  awk '$2 == "workeros-0.8.0-py3-none-any.whl" { print; n++ } END { if (n != 1) exit 1 }' SHA256SUMS > wheel.sha256 &&
-  sha256sum --strict -c wheel.sha256) &&
+  checksum=$(awk -v wheel="$wheel" '$2 == wheel { print; n++ } END { if (n != 1) exit 1 }' SHA256SUMS) &&
+  printf '%s\n' "$checksum" | sha256sum --strict -c -) &&
 python3 -m venv .venv-0.8.0 &&
-.venv-0.8.0/bin/python -m pip install --no-index --no-deps ./workeros-download-0.8.0/workeros-0.8.0-py3-none-any.whl
+.venv-0.8.0/bin/python -m pip install --no-index --no-deps "./workeros-download-0.8.0/$wheel"
 ```
 
 **Public wheel with uv**
 
 ```sh
-test ! -e .venv-0.8.0 &&
+: "${wheel:?Choose a wheel first}" && test ! -e .venv-0.8.0 &&
 (cd workeros-download-0.8.0 &&
-  awk '$2 == "workeros-0.8.0-py3-none-any.whl" { print; n++ } END { if (n != 1) exit 1 }' SHA256SUMS > wheel.sha256 &&
-  sha256sum --strict -c wheel.sha256) &&
+  checksum=$(awk -v wheel="$wheel" '$2 == wheel { print; n++ } END { if (n != 1) exit 1 }' SHA256SUMS) &&
+  printf '%s\n' "$checksum" | sha256sum --strict -c -) &&
 uv venv --offline --python "$(command -v python3)" .venv-0.8.0 &&
-uv pip install --offline --no-index --no-deps --python .venv-0.8.0/bin/python ./workeros-download-0.8.0/workeros-0.8.0-py3-none-any.whl
+uv pip install --offline --no-index --no-deps --python .venv-0.8.0/bin/python "./workeros-download-0.8.0/$wheel"
 ```
 
-Either installer creates the same environment. Run `.venv-0.8.0/bin/workeros demo` without a checkout. For a uv
+Either installer uses the same wheel. Run `.venv-0.8.0/bin/workeros demo` without a checkout. For a uv
 application that needs to lock the public URL, run the download block from
 its project root, then use this verified wheel digest:
 
@@ -94,10 +126,10 @@ its project root, then use this verified wheel digest:
 (
   set -eu
   release=https://github.com/thisistuhinsen/workerOS/releases/download/v0.8.0
-  wheel=workeros-0.8.0-py3-none-any.whl
+  : "${wheel:?Choose a wheel first}"
   (cd workeros-download-0.8.0 &&
-  awk '$2 == "workeros-0.8.0-py3-none-any.whl" { print; n++ } END { if (n != 1) exit 1 }' SHA256SUMS > wheel.sha256 &&
-  sha256sum --strict -c wheel.sha256)
+    checksum=$(awk -v wheel="$wheel" '$2 == wheel { print; n++ } END { if (n != 1) exit 1 }' SHA256SUMS) &&
+    printf '%s\n' "$checksum" | sha256sum --strict -c -)
   digest=$(sha256sum "workeros-download-0.8.0/$wheel" | cut -d' ' -f1)
   uv add --no-index "workeros @ $release/$wheel#sha256=$digest"
   uv sync --no-index --locked
@@ -109,53 +141,55 @@ its project root, then use this verified wheel digest:
 
 Open a Linux shell in the separately supplied `workerOS-0.8.0-offline`
 directory, beside `assets/`. Verify its provenance or independently supplied
-bundle digest. Choose one of the following install commands.
+bundle digest. [Choose the wheel](#choose-the-wheel) in that shell, then run one
+of the following install commands.
 
 **pip**
 
 ```sh
-test ! -e .venv-0.8.0 &&
-(cd assets && grep -Eq '^[0-9a-f]{64}  workeros-0\.8\.0-py3-none-any\.whl$' SHA256SUMS && sha256sum --strict -c SHA256SUMS) &&
+: "${wheel:?Choose a wheel first}" && test ! -e .venv-0.8.0 &&
+(cd assets &&
+  checksum=$(awk -v wheel="$wheel" '$2 == wheel { print; n++ } END { if (n != 1) exit 1 }' SHA256SUMS) &&
+  printf '%s\n' "$checksum" | sha256sum --strict -c -) &&
 python3 -m venv .venv-0.8.0 &&
-.venv-0.8.0/bin/python -m pip install --no-index --no-deps ./assets/workeros-0.8.0-py3-none-any.whl
+.venv-0.8.0/bin/python -m pip install --no-index --no-deps "./assets/$wheel"
 ```
 
 **uv**
 
 ```sh
-test ! -e .venv-0.8.0 &&
-(cd assets && grep -Eq '^[0-9a-f]{64}  workeros-0\.8\.0-py3-none-any\.whl$' SHA256SUMS && sha256sum --strict -c SHA256SUMS) &&
+: "${wheel:?Choose a wheel first}" && test ! -e .venv-0.8.0 &&
+(cd assets &&
+  checksum=$(awk -v wheel="$wheel" '$2 == wheel { print; n++ } END { if (n != 1) exit 1 }' SHA256SUMS) &&
+  printf '%s\n' "$checksum" | sha256sum --strict -c -) &&
 uv venv --offline --python "$(command -v python3)" .venv-0.8.0 &&
-uv pip install --offline --no-index --no-deps --python .venv-0.8.0/bin/python ./assets/workeros-0.8.0-py3-none-any.whl
+uv pip install --offline --no-index --no-deps --python .venv-0.8.0/bin/python "./assets/$wheel"
 ```
 
 For a language walkthrough that asks for `WORKEROS_OFFLINE`, set
 `export WORKEROS_OFFLINE="$PWD"` here before changing directories.
 
-**Try a job (optional).** In the bundle directory, run
-`.venv-0.8.0/bin/workeros demo` for pip or `.venv-0.8.0/bin/workeros demo`
-for uv. The first child reports the free space on your disk and exits. The second
+**Try a job (optional).** In the bundle directory, run `.venv-0.8.0/bin/workeros demo`.
+The first child reports the free space on your disk and exits. The second
 outlasts its wait; the supervisor stops and collects that direct child. Look
 for `report: exited 0`, `slow job: timed out`, then `cleanup: reaped`.
 A successful demo exits zero. To run a command of your own, use
 `.venv-0.8.0/bin/workeros run -- /usr/bin/printf 'hello\n'`. The arguments after `--` go to that executable.
 
-To try the inherited-file example, run `.venv-0.8.0/bin/workeros help file`
-or `.venv-0.8.0/bin/workeros help file`. The printed command uses the
-interpreter and example from that installation.
+To try the inherited-file example, run `.venv-0.8.0/bin/workeros help file`.
+The printed command uses the interpreter and example from that installation.
 
-<a name="upgrade-and-roll-back"></a>
+### Upgrade and roll back
 
-**Upgrade and roll back.** Keep the working installation intact and create a new application environment.
-After installing your
-application's dependencies, use the checksum from the trusted release
-manifest to compare the running import with the pinned wheel. From the
-offline bundle directory, check the pip environment:
+Keep the working installation intact and create a new environment from
+the selected replacement wheel. After installing your application dependencies,
+compare the running import with that exact wheel using the trusted manifest.
+From the offline bundle directory, check the pip environment:
 
 ```sh
 (
   set -eu
-  wheel=workeros-0.8.0-py3-none-any.whl
+  : "${wheel:?Choose a wheel first}"
   digest=$(awk -v wheel="$wheel" '$2 == wheel { print $1; n++ } END { if (n != 1) exit 1 }' assets/SHA256SUMS)
   .venv-0.8.0/bin/python -m pip check
   .venv-0.8.0/bin/python -I -m workeros.verify_install "assets/$wheel" --sha256 "$digest"
@@ -170,7 +204,15 @@ A repeated path to the same install is allowed. Separate installs or another
 distribution owning `workeros` refuse with `ambiguous_distribution`.
 If verification refuses, resolve the conflicting install in a new environment.
 Switch only after verification and a successful run. Roll back by reselecting
-the previous environment.
+the previous environment. For example, with both environments still present:
+
+```sh
+.venv-0.8.0/bin/workeros run -- /usr/bin/printf 'hello\n'
+.venv-0.7.0/bin/workeros-demo -- /usr/bin/printf 'hello\n'
+```
+
+See the [tagged v0.7.0 guide](https://github.com/thisistuhinsen/workerOS/blob/v0.7.0/docs/install.md)
+to restore that environment from its verified release files.
 
 Uninstalling the package does not remove operating-system ACLs. In the
 trusted administrator environment, run
@@ -185,10 +227,12 @@ project, records the relative wheel dependency and checks the lock. Keep the
 wheel at that relative location when reusing this project's lockfile.
 
 ```sh
-test ! -e trial-project &&
-(cd assets && grep -Eq '^[0-9a-f]{64}  workeros-0\.8\.0-py3-none-any\.whl$' SHA256SUMS && sha256sum --strict -c SHA256SUMS) &&
+: "${wheel:?Choose a wheel first}" && test ! -e trial-project &&
+(cd assets &&
+  checksum=$(awk -v wheel="$wheel" '$2 == wheel { print; n++ } END { if (n != 1) exit 1 }' SHA256SUMS) &&
+  printf '%s\n' "$checksum" | sha256sum --strict -c -) &&
 uv init --offline --bare --no-workspace --python "$(command -v python3)" trial-project &&
-(cd trial-project && uv add --offline --no-index ../assets/workeros-0.8.0-py3-none-any.whl &&
+(cd trial-project && uv add --offline --no-index "../assets/$wheel" &&
  uv sync --offline --no-index --locked && uv run --offline --no-sync workeros demo)
 ```
 
@@ -217,18 +261,19 @@ PyYAML; requests and results stay JSON. Role profiles are separate: see
 
 ## Verify downloads
 
-The v0.8.0 release supplies six individually downloadable files and a
+After publication, the v0.8.0 release supplies seven downloadable files and a
 [SHA256SUMS manifest](https://github.com/thisistuhinsen/workerOS/releases/download/v0.8.0/SHA256SUMS).
 Use that manifest from the same release.
 
 | Consumer | Published files |
 | --- | --- |
 | Python | [Wheel](https://github.com/thisistuhinsen/workerOS/releases/download/v0.8.0/workeros-0.8.0-py3-none-any.whl) and [source distribution](https://github.com/thisistuhinsen/workerOS/releases/download/v0.8.0/workeros-0.8.0.tar.gz) |
+| Guarded Linux x86-64 | [Wheel with the owned runtime](https://github.com/thisistuhinsen/workerOS/releases/download/v0.8.0/workeros-0.8.0-py3-none-linux_x86_64.whl) · glibc 2.38+ |
 | Node.js | [npm tarball](https://github.com/thisistuhinsen/workerOS/releases/download/v0.8.0/workeros-0.8.0.tgz) |
 | Java | [JAR](https://github.com/thisistuhinsen/workerOS/releases/download/v0.8.0/workeros-0.8.0.jar) and [matching POM](https://github.com/thisistuhinsen/workerOS/releases/download/v0.8.0/workeros-0.8.0.pom) |
 | C and C++ | [Conan recipe](https://github.com/thisistuhinsen/workerOS/releases/download/v0.8.0/workeros-conan-0.8.0.tar.gz) |
 
-With all six files and the manifest in one directory, run `sha256sum --strict -c SHA256SUMS`
+With all seven files and the manifest in one directory, run `sha256sum --strict -c SHA256SUMS`
 there. Go and Cargo consume the [versioned source tag](https://github.com/thisistuhinsen/workerOS/tree/v0.8.0).
 The separately prepared offline handoff has an `assets/` directory and a
 local source layout. Those paths only apply when you receive that handoff.

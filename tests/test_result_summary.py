@@ -18,8 +18,8 @@ def archived(request, invocation, receipt, *, selection=SELECTION, profile=PROFI
 
 
 class ResultSummaryTest(TestCase):
-    def summarize(self, results):
-        return summarize_archived_results(results, **PROFILE, **SELECTION)
+    def summarize(self, results, **kwargs):
+        return summarize_archived_results(results, **PROFILE, **SELECTION, **kwargs)
 
     def test_counts_exact_scope_and_revision_once_per_request(self):
         one = archived('1', '2', '3')
@@ -60,6 +60,14 @@ class ResultSummaryTest(TestCase):
                        'counts': UNAVAILABLE_COUNTS}
         for result in (None, [], [unarchived], [unknown], [unfinished], [foreign]):
             self.assertEqual(self.summarize(result), unavailable)
+
+    def test_partial_counts_omit_incomparable_terminal_ticks(self):
+        one = {**archived('1', '2', '3'), 'service': {'lifecycle': {'clock_id': 'first', 'terminal_ns': 30}}}
+        two = {**archived('4', '5', '6'), 'service': {'lifecycle': {'clock_id': 'second', 'terminal_ns': 10}}}
+        partial = self.summarize([one, two], requested_count=3)
+        self.assertEqual((partial['status'], partial['counts']['completed'], partial['liveness']),
+                         ('partial', 2, 'unavailable'))
+        self.assertEqual(partial['coverage'], {'requested': 3, 'counted': 2})
 
     def test_conflicting_receipts_or_correlations_have_no_count(self):
         one = archived('1', '2', '3')

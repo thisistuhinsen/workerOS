@@ -72,20 +72,19 @@ def read_history_summary(request, caller_uid, deadline_ns):
         return primary
     selected, history = primary['selection'], primary['history']
     results = [primary]
-    for identifier in dict.fromkeys(request['summary_ids']):
-        if identifier == request['request_id']:
-            continue
+    identifiers = dict.fromkeys(request['summary_ids'])
+    identifiers.pop(request['request_id'], None)
+    for identifier in identifiers:
         if monotonic_ns() >= deadline_ns:
-            results = None
             break
         entry = read_history({**request, 'request_id': identifier}, caller_uid)
-        if entry.get('selection') != selected or entry.get('history') != history:
-            results = None
+        if monotonic_ns() >= deadline_ns:
             break
-        results.append(entry)
+        if entry.get('selection') == selected and entry.get('history') == history:
+            results.append(entry)
     summary = summarize_archived_results(results, profile=history['profile'], revision=history['revision'],
                                          workflow=selected['workflow'], role=selected['role'],
-                                         scope_sha256=selected['scope_sha256'])
+                                         scope_sha256=selected['scope_sha256'], requested_count=len(identifiers) + 1)
     return {**primary, 'summary': summary}
 
 

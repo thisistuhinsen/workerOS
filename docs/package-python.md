@@ -1,11 +1,13 @@
 # WorkerOS for Python
 
-Run a local tool and see whether it exited or timed out. The timeout demo
-also checks whether its process stopped and was collected.
+Run a local tool and see whether it exited or timed out. Hand a worker an open
+file or, on a supported managed host, submit an administrator-approved guarded
+workflow. The timeout demo checks whether the local process stopped and was
+collected.
 
 Use Python 3.11+ on **Linux or Ubuntu in WSL2** with usable Linux pidfds,
 curl and GNU coreutils (`sha256sum`).
-Native Windows Python can install the wheel, but its runtime lacks `fcntl`.
+On Windows, open Ubuntu in WSL2 and install the controller there.
 [Windows and macOS help](https://github.com/thisistuhinsen/workerOS/blob/v0.8.0/docs/support.md#windows-and-macos)
 
 For the published v0.7.0 release, start with the

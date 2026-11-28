@@ -4,7 +4,6 @@ from importlib.metadata import distribution, packages_distributions
 from importlib.util import find_spec
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import sysconfig
@@ -12,10 +11,15 @@ import traceback
 
 
 CONSOLES = {
-    "workeros": ("workeros.cli:main", ("config", "--schema")),
-    "workeros-config": ("workeros.configuration_cli:main", ("--schema",)),
+    "workeros": ("main", ("config", "--schema")),
+    "wos": ("main", ("--help",)),
+    "workeros-config": ("config", ("--schema",)),
+    "workeros-demo": ("demo", ("--help",)),
+    "workeros-managed": ("managed", ("preview",)),
+    "workeros-owner-access": ("owner_access", ("--help",)),
+    "workeros-roles": ("roles", ("--help",)),
 }
-MISSING_FCNTL = "ModuleNotFoundError: No module named 'fcntl'"
+PLATFORM_REFUSAL = "WorkerOS requires Linux. On Windows, install and run it inside Ubuntu WSL2."
 
 
 def require(condition, message):
@@ -66,20 +70,18 @@ def main(version):
                     if entry.group == "console_scripts"}
     environment = {key: value for key, value in os.environ.items() if not key.upper().startswith("PYTHON")}
     environment.update(PYTHONNOUSERSITE="1", PYTHONSAFEPATH="1", PYTHON_COLORS="0")
+    require(site / "_workeros_console.py" in installed, "console platform check is missing from the wheel")
     for command, (entry_point, arguments) in CONSOLES.items():
         executable = scripts / f"{command}.exe"
         require(executable in installed and executable.is_file()
-                and entry_points.get(command) == entry_point,
+                and entry_points.get(command) == f"_workeros_console:{entry_point}",
                 f"missing or wrong installed launcher for {command}")
         outcome = subprocess.run(
             [str(executable), *arguments], env=environment, capture_output=True, text=True, timeout=15,
         )
-        frames = {Path(path).resolve()
-                  for path in re.findall(r'^\s*File "([^"]+)", line \d+', outcome.stderr, re.MULTILINE)}
-        require(outcome.returncode != 0 and not outcome.stdout
-                and outcome.stderr.rstrip().endswith(MISSING_FCNTL) and {original, init} <= frames,
-                f"{command} failed outside the expected installed fcntl boundary: {outcome.stderr.strip()}")
-        print(f"{executable}: expected missing fcntl (exit {outcome.returncode})")
+        require(outcome.returncode == 2 and not outcome.stdout and outcome.stderr.rstrip() == PLATFORM_REFUSAL,
+                f"{command} did not give the installed platform guidance: {outcome.stderr.strip()}")
+        print(f"{executable}: platform refused with Ubuntu WSL2 guidance (exit 2)")
 
 
 if __name__ == "__main__":

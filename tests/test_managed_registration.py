@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from workeros import managed_cli, managed_registration, managed_service_client, roles_cli
+from workeros import managed_cli, managed_executor, managed_registration, managed_service_client, roles_cli
 from workeros.appointment_registry import definition_sha256, launch_policy_sha256, launch_scope_sha256
 from workeros.managed_executor import ExecutorRefusal, authority_pin
 from workeros.managed_launch import LaunchRolePolicy
@@ -224,6 +224,22 @@ class ManagedRegistrationTest(TestCase):
         refused = self.stock_request('run')
         self.assertEqual((refused['effect'], refused['code']), ('not_attempted', 'managed_registration_inactive'))
 
+    def test_owned_runtime_abi_refusal_precedes_commissioning(self):
+        bundle = self.clean_provision_bundle()
+        runtime = self.state / 'bwrap'
+        runtime.touch()
+        with patch.object(managed_executor, '_OWNED_BWRAP', runtime), patch.object(
+                os, 'uname', return_value=SimpleNamespace(machine='x86_64')), patch.object(
+                os, 'confstr', return_value='glibc 2.37'):
+            for preview in ([], ['--preview']):
+                with self.subTest(preview=bool(preview)):
+                    code, result = self.invoke('apply-profile', '--provision-managed', *preview, data=bundle)
+                    self.assertEqual((code, result['effect'], result['code']),
+                                     (1, 'not_attempted', 'owned_bubblewrap_glibc_unsupported'))
+                    self.assertIn('glibc 2.38', result['next_action'])
+                    self.assertFalse(self.config.exists())
+                    self.assertFalse((self.state / 'workeros').exists())
+
     def test_same_revision_uid_only_drift_denies_readback_and_run(self):
         self.prepare()
         code, applied = self.invoke('apply-profile', '--registered-managed')
@@ -236,9 +252,11 @@ class ManagedRegistrationTest(TestCase):
         for readback in (False, True):
             with self.subTest(readback=readback), self.assertRaisesRegex(ExecutorRefusal, '^managed_registration_drift$'):
                 managed_registration.require_pinned_pair(self.executor, required=True, readback=readback)
-        for operation in ('run', 'readback'):
-            result = self.stock_request(operation)
-            self.assertEqual((result['effect'], result['code']), ('not_attempted', 'managed_registration_drift'))
+        self.assertEqual(self.stock_request('run'),
+                         {'status': 'refused', 'effect': 'not_attempted', 'code': 'managed_registration_drift'})
+        self.assertEqual(self.stock_request('readback'),
+                         {'status': 'unknown', 'effect': 'unknown', 'code': 'managed_registration_drift',
+                          'request_id': '1' * 64})
         code, result = self.invoke('apply-profile', '--registered-managed')
         self.assertEqual((code, result['code']), (1, 'commission_intent_conflict'))
         older = self.invoke('profile-status', 'review-set', 'v1')[1]
@@ -378,7 +396,8 @@ class ManagedRegistrationTest(TestCase):
         self.assertEqual(tuple(path.read_bytes() for path in files), before)
 
         # Use explicit new run rights, keeping the prior history role distinct from new dispatch.
-        new['launch_executor']['workflows']['review']['run_uids'] = [os.getuid() + 1]
+        new_runner = os.getuid() + 1
+        new['launch_executor']['workflows']['review']['run_uids'] = [new_runner]
         data = roles_cli._canonical(new)
         code, rotated = self.invoke('apply-profile', '--provision-managed', data=data)
         self.assertEqual((code, rotated['status'], rotated['managed_configuration_effect']),
@@ -390,12 +409,19 @@ class ManagedRegistrationTest(TestCase):
         self.assertEqual(managed_registration.require_pinned_pair(new['launch_executor'], required=True),
                          json.loads(roles_cli._canonical(new['managed_setup'])))
         self.assertEqual(managed_service_client._client_registration(), new['launch_client'])
-        for bundle, reason in ((old, 'service_registration_mismatch'), (new, 'service_caller_denied')):
-            request = {'operation': 'run', 'profile': 'review-set', 'revision': bundle['profile']['revision'],
-                       'workflow': 'review', 'policy_sha256': bundle['launch_client']['workflows']['review'],
-                       'request_id': '1' * 64}
-            refused = managed_service_client._handle(request, os.getuid(), monotonic() + 2)
-            self.assertEqual((refused['effect'], refused['code']), ('not_attempted', reason))
+        def request_for(bundle):
+            return {'operation': 'run', 'profile': 'review-set', 'revision': bundle['profile']['revision'],
+                    'workflow': 'review', 'policy_sha256': bundle['launch_client']['workflows']['review'],
+                    'request_id': '1' * 64}
+
+        opaque = {'status': 'refused', 'effect': 'not_attempted', 'code': 'service_caller_denied'}
+        for bundle in (old, new):
+            with self.subTest(revision=bundle['profile']['revision']):
+                refused = managed_service_client._handle(request_for(bundle), os.getuid(), monotonic() + 2)
+                self.assertEqual(refused, opaque)
+        stale_revision = managed_service_client._handle(request_for(old), new_runner, monotonic() + 2)
+        self.assertEqual(stale_revision,
+                         {'status': 'refused', 'effect': 'not_attempted', 'code': 'service_registration_mismatch'})
         self.assertEqual(self.invoke('profile-status', 'review-set', 'v1', '--registered-managed')[1]['status'],
                          'revoked')
         after = tuple((path.stat().st_ino, path.read_bytes()) for path in files)
