@@ -215,11 +215,18 @@ with the same profile and revision before attempting any further change.
 
 ## Activate and run under the appointed caller
 
-The owners and services use finite listeners. Run this block together so each
-listener is ready when its consumer connects. The holder opens precisely the
-registered output with its existing authority. The witness separately opens
-the same output read-only. The guard and launcher receive held descriptors
-from the holder.
+This walkthrough commissions one workflow and activates it for one launch.
+The enrolled caller runs `run-approved` from their own account without an
+administrator prompt. The administrator starts the finite services and the
+launcher. The live activation lasts for this attempt and its bounded cleanup.
+Keep the approved revision, wheel and executable pins, endpoint paths and
+journal for the same-ID readback below. Readback reuses the approved registration.
+
+Run this block together so each listener is ready when its consumer connects.
+The holder opens the registered output with its existing authority. The witness
+separately opens the same output read-only. The guard and launcher receive held
+descriptors from the holder. The `OpenFile=` settings pass named registration
+descriptors from systemd. Each WorkerOS endpoint opens its own finite listener.
 
 ```sh
 wait_socket() {
@@ -296,3 +303,16 @@ current/peak memory evidence. The output lives in the approved owner-held
 file. A revoked profile may still be read by its enrolled historical reader
 using `serve-launch --history` and `launch-status --revision "$revision"`
 with the same ID. Keep the admin receipt and exact guest disposal record.
+
+### Plan another attempt
+
+The finite launcher has one run slot per commissioned workflow. To run two
+workflows from the same caller, have the administrator prepare both under one
+profile with distinct originals and dedicated guard, holder and witness
+endpoints. See [activate and overlap distinct workflows](host-preflight.md#activate-a-live-holder-and-overlap-distinct-workflows).
+Use one fresh ID per workflow. Further execution of the same workflow needs
+a new, authorized activation with a live guard, holder, witness and launcher.
+If the cgroup is recreated, the administrator binds its new identity to a
+[new approved revision](host-preflight.md#prepare-a-guarded-commissioning-bundle).
+If the first reply was lost, check its original ID before arranging another
+attempt.

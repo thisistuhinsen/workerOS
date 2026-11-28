@@ -481,8 +481,8 @@ def registered_launch(request_id, *, workflow=None, readback=False, report=None,
             if not readback or workflow is None:
                 raise ValueError('history needs a named readback')
         if summary_ids is not None:
-            if revision is None or type(summary_ids) not in (list, tuple):
-                raise ValueError('summary needs exact history')
+            if not readback or workflow is None or type(summary_ids) not in (list, tuple):
+                raise ValueError('summary needs a named readback')
             for identifier in summary_ids:
                 _digest(identifier)
     except (TypeError, ValueError):
@@ -506,7 +506,7 @@ def registered_launch(request_id, *, workflow=None, readback=False, report=None,
         if not readback:
             return {**result, **launch_result('refused', 'not_attempted', 'unprivileged_report_caller_required')}
         export = {'status': 'failed', 'code': 'unprivileged_report_caller_required'}
-    if revision is None:
+    if revision is None and summary_ids is None:
         result.update(_registered_launch(request_id, workflow, readback))
     else:
         from .managed_service_client import request_service
@@ -554,7 +554,7 @@ def main(operation, argv):
     if operation == 'launch-status':
         parser.add_argument('--revision', help='Read an authorized archived result for this exact revision')
         parser.add_argument('--summary-id', action='append', metavar='ID',
-                            help='Count another authorized archived request in the same scope')
+                            help='Include an authorized ID in current samples or, with --revision, archived counts')
     parser.add_argument('--report', metavar='FILE', help='Write a copy to a new file as the unprivileged caller')
     parser.add_argument('--input', metavar='FILE', help='Read the JSON or YAML request from this file')
     workflow = None

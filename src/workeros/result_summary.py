@@ -21,6 +21,22 @@ def scoped_activity(result):
     return {'state': state, 'basis': 'managed_result'}
 
 
+def summarize_activity_samples(phases, requested):
+    """Count exact guard samples without treating serial reads as a live snapshot."""
+    summary = {'version': RESULT_VERSION, 'basis': 'authenticated_guard_samples', 'liveness': 'unavailable'}
+    counts = {'active': None, 'settling': None, 'refused': None}
+    coverage = {'requested': requested, 'sampled': 0}
+    if (not phases or len({phase['clock_id'] for phase in phases}) != 1
+            or len({phase['invocation_key'] for phase in phases}) != len(phases)):
+        return {**summary, 'status': 'unavailable', 'counts': counts, 'coverage': coverage}
+    ticks = [phase['observed_ns'] for phase in phases]
+    coverage.update(sampled=len(phases), clock_id=phases[0]['clock_id'], first_ns=min(ticks), last_ns=max(ticks))
+    active = sum(phase['populated'] for phase in phases)
+    counts.update(active=active, settling=len(phases) - active)
+    status = 'sampled' if len(phases) == requested else 'partial'
+    return {**summary, 'status': status, 'counts': counts, 'coverage': coverage}
+
+
 def _archived_proof(result):
     invocation = result['invocation_key']
     if (result['status'], result['effect'], result['code'], result.get('cleanup')) == (

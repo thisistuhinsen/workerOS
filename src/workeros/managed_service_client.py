@@ -56,7 +56,8 @@ def _frame_write(connection, payload, deadline):
 def _response(result, request):
     _fields(result, ('status', 'effect', 'code'),
             ('request_id', 'invocation_key', 'receipt_sha256', 'service', 'cleanup', 'provider_report', 'unreleased',
-             'observer_result', 'terminal_source', 'selection', 'phase_observation', 'activity', 'history', 'summary'))
+             'observer_result', 'terminal_source', 'selection', 'phase_observation', 'activity', 'activity_summary',
+             'history', 'summary'))
     if (result['status'], result['effect']) not in (
             ('not_started', 'not_attempted'), ('refused', 'not_attempted'), ('unknown', 'unknown'),
             ('started', 'dispatched'), ('terminal', 'dispatched')) or not _name(result['code']):
@@ -225,7 +226,55 @@ def _response(result, request):
 
         if 'selection' not in result or result['activity'] != scoped_activity(result):
             raise ValueError('unbound service activity')
+    if 'activity_summary' in result:
+        _validate_activity_summary(result, request)
     return result
+
+
+def _validate_activity_summary(result, request):
+    summary = result['activity_summary']
+    _fields(summary, ('version', 'basis', 'liveness', 'status', 'coverage', 'counts'), ('primary_evidence',))
+    if (request['operation'] != 'readback' or 'summary_ids' not in request or 'selection' not in result
+            or result.get('request_id') != request['request_id']
+            or (summary['basis'], summary['liveness']) != ('authenticated_guard_samples', 'unavailable')
+            or type(summary['version']) is not int or summary['version'] != 1):
+        raise ValueError('unbound service activity summary')
+    if 'primary_evidence' in summary:
+        evidence = summary['primary_evidence']
+        _fields(evidence, ('witness', 'meter'))
+        if (evidence['witness'] not in ('not_requested', 'unavailable', 'verified')
+                or (evidence['witness'] == 'verified') != ('observer_result' in result)
+                or evidence['meter'] not in ('not_requested', 'unavailable', 'observed')
+                or (evidence['meter'] == 'observed') != _meter_observed(result)):
+            raise ValueError('unbound optional service evidence')
+    coverage, counts = summary['coverage'], summary['counts']
+    _fields(coverage, ('requested', 'sampled'), ('clock_id', 'first_ns', 'last_ns'))
+    _fields(counts, ('active', 'settling', 'refused'))
+    requested = len({request['request_id'], *request['summary_ids']})
+    sampled = coverage['sampled']
+    if (type(coverage['requested']) is not int or coverage['requested'] != requested
+            or type(sampled) is not int or not 0 <= sampled <= requested or counts['refused'] is not None):
+        raise ValueError('invalid activity coverage')
+    if sampled == 0:
+        if (summary['status'] != 'unavailable' or len(coverage) != 2
+                or any(count is not None for count in counts.values())):
+            raise ValueError('unavailable activity coverage')
+        return
+    _fields(coverage, ('requested', 'sampled', 'clock_id', 'first_ns', 'last_ns'))
+    _name(coverage['clock_id'])
+    first, last = coverage['first_ns'], coverage['last_ns']
+    _unsigned(first)
+    _unsigned(last)
+    active, settling = counts['active'], counts['settling']
+    if (summary['status'] != ('sampled' if sampled == requested else 'partial') or first > last
+            or sampled == 1 and first != last or any(type(count) is not int or count < 0 for count in (active, settling))
+            or active + settling != sampled):
+        raise ValueError('invalid activity counts')
+    phase = result.get('phase_observation')
+    if phase is not None and (phase['clock_id'] != coverage['clock_id']
+                              or not first <= phase['observed_ns'] <= last
+                              or counts['active' if phase['populated'] else 'settling'] == 0):
+        raise ValueError('unbound primary activity sample')
 
 
 def _validate_client_registration(config):
@@ -269,8 +318,8 @@ def request_service(workflow, request_id, *, readback=False, revision=None, summ
             if not readback:
                 raise ValueError('history is read-only')
         if summary_ids is not None:
-            if revision is None or type(summary_ids) not in (tuple, list):
-                raise ValueError('summary needs exact history')
+            if not readback or type(summary_ids) not in (tuple, list):
+                raise ValueError('summary needs exact readback')
             for identifier in summary_ids:
                 _digest(identifier)
     except ValueError:
@@ -395,9 +444,10 @@ def _handle(request, caller_uid, deadline, *, originals=None):
         guarded = type(authority) is GuardedServiceAuthority
         if readback:
             verify_install(config['wheel_path'], config['wheel_sha256'])
+            prior = None
             if guarded:
                 prior = read_history(request, caller_uid, independent_only=True)
-                if 'history' in prior:
+                if 'history' in prior and 'summary_ids' not in request:
                     return prior
             enforcement = GUARDED_SERVICE if guarded else None
             registration = LaunchRegistration(policy, authority.authorize, _read_only_dispatch, authority.readback,
@@ -406,13 +456,19 @@ def _handle(request, caller_uid, deadline, *, originals=None):
                                               require_ticket_claim=enforcement == GUARDED_SERVICE,
                                               observe_result=observe_result)
             native_deadline = int(deadline * 1_000_000_000)
-            sampled_after = monotonic_ns()
-            report = _read_historical_launch(registration, config['profile'], config['revision'], request_id,
-                                             native_deadline)
-            outcome = managed_service.verify_native_readback(scope.parent, report, native_deadline,
-                                                             guarded=guarded)
-            return retain_history(request, caller_uid, readers,
-                                  _selected_outcome(outcome, policy, scope, authority, sampled_after))
+            if prior is not None and 'history' in prior:
+                result = prior
+            else:
+                sampled_after = monotonic_ns()
+                report = _read_historical_launch(registration, config['profile'], config['revision'], request_id,
+                                                 native_deadline)
+                outcome = managed_service.verify_native_readback(scope.parent, report, native_deadline,
+                                                                 guarded=guarded)
+                result = retain_history(request, caller_uid, readers,
+                                        _selected_outcome(outcome, policy, scope, authority, sampled_after))
+            if 'summary_ids' in request and result.get('selection', {}).get('scope_sha256') == scope.digest:
+                result = _read_activity_summary(request, registration, authority, result, native_deadline)
+            return result
         if host is None:
             host = managed_cli._read_admin_json(managed_bootstrap._CONFIG_FILE)
         if (host['profile'], host['revision'], host['wheel_path']) != (
@@ -457,13 +513,56 @@ def _selected_outcome(outcome, policy, scope, authority, sampled_after):
     result = {**outcome, 'selection': {'workflow': policy.workflow, 'role': policy.role,
                                       'worker': policy.principal,
                                       'scope_sha256': scope.digest, 'resource_scopes': resources}}
+    phase = _fresh_phase(result, authority, sampled_after)
+    if phase is not None:
+        result['phase_observation'] = phase
+    result['activity'] = scoped_activity(result)
+    return result
+
+
+def _fresh_phase(result, authority, sampled_after):
     phase = authority.phase_observation if type(authority) is GuardedServiceAuthority else None
     if (phase is not None and result['status'] == 'unknown' and 'provider_report' not in result
             and phase['invocation_key'] == result.get('invocation_key')
             and sampled_after <= phase['observed_ns'] <= monotonic_ns()):
-        result['phase_observation'] = phase
-    result['activity'] = scoped_activity(result)
-    return result
+        return phase
+    return None
+
+
+def _read_activity_summary(request, registration, authority, primary, deadline):
+    from .result_summary import summarize_activity_samples
+
+    ids = dict.fromkeys(request['summary_ids'])
+    ids.pop(request['request_id'], None)
+    phases = [primary['phase_observation']] if 'phase_observation' in primary else []
+    evidence = None
+    if type(authority) is GuardedServiceAuthority:
+        evidence = {'witness': 'unavailable' if registration.observe_result else 'not_requested',
+                    'meter': 'unavailable' if registration.service_limits.metered else 'not_requested'}
+        if 'observer_result' in primary:
+            evidence['witness'] = 'verified'
+        if _meter_observed(primary):
+            evidence['meter'] = 'observed'
+        registration = replace(registration, observe_result=None)
+        for identifier in ids:
+            sampled_after = monotonic_ns()
+            if sampled_after >= deadline:
+                break
+            authority.phase_observation = None
+            report = _read_historical_launch(registration, request['profile'], request['revision'], identifier, deadline)
+            phase = _fresh_phase(report, authority, sampled_after)
+            if phase is not None:
+                phases.append(phase)
+    summary = summarize_activity_samples(phases, len(ids) + 1)
+    if evidence is not None:
+        summary['primary_evidence'] = evidence
+    return {**primary, 'activity_summary': summary}
+
+
+def _meter_observed(result):
+    service = result.get('service') or result.get('provider_report', {}).get('service') or {}
+    life = service.get('lifecycle') or {}
+    return life.get('meter_begin') is not None and life.get('meter_end') is not None
 
 
 def serve_connection(connection, *, deadline=None, commissioned=None, pending_runs=None, originals=None,
@@ -489,7 +588,7 @@ def serve_connection(connection, *, deadline=None, commissioned=None, pending_ru
     else:
         _digest(request['policy_sha256'])
     if 'summary_ids' in request:
-        if request['operation'] != 'history' or type(request['summary_ids']) is not list:
+        if request['operation'] not in ('readback', 'history') or type(request['summary_ids']) is not list:
             raise ExecutorRefusal('invalid_service_request')
         for identifier in request['summary_ids']:
             _digest(identifier)

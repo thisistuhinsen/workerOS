@@ -354,18 +354,28 @@ class ManagedServiceClientTest(TestCase):
                     'device': 7, 'inode': 100, 'mount_id': 25})
         scope = ServiceScope(**entry['service'])
         key = 'b'*64
+        settled_id, stale_id, absent_id = (digit * 64 for digit in 'def')
         now = monotonic_ns()
         populated, stale = True, False
 
         def scoped_history(registration, _profile, _revision, request_id, _deadline):
             owner = registration.readback.__self__
             self.assertIsInstance(owner, GuardedServiceAuthority)
-            tick = now if stale else monotonic_ns()
-            phase = ServicePhaseObservation(key, 'clock', scope.digest,
-                                            {'device': 7, 'inode': 200, 'mount_id': 25}, now - 1, tick, populated)
+            if request_id == absent_id:
+                return {'status': 'not_started', 'effect': 'not_attempted', 'code': 'launch_not_reserved',
+                        'request_id': request_id}
+            tick = now if stale or request_id == stale_id else monotonic_ns()
+            attempt = key if request_id == self.request_id else request_id
+            phase = ServicePhaseObservation(attempt, 'clock', scope.digest,
+                                            {'device': 7, 'inode': 200, 'mount_id': 25}, now - 1, tick,
+                                            populated and request_id != settled_id)
             owner.phase_observation = asdict(phase)
             return {'status': 'unknown', 'effect': 'unknown', 'code': 'launch_readback_unconfirmed',
-                    'request_id': request_id, 'invocation_key': key}
+                    'request_id': request_id, 'invocation_key': attempt}
+
+        def summarize(ids):
+            return managed_executor.registered_launch(self.request_id, workflow=self.workflow, readback=True,
+                                                       summary_ids=ids)
 
         with patch('workeros.managed_registration.require_pinned_pair', return_value=None) as pinned, patch.object(
                 managed_service_client, 'verify_install'), patch.object(
@@ -374,6 +384,9 @@ class ManagedServiceClientTest(TestCase):
             self.assertEqual(refused['code'], 'service_caller_denied')
             self.assertNotIn('phase_observation', refused)
             self.assertNotIn('activity', refused)
+            refused, _ = self.exchange(managed_service_client.serve_connection, invoke=lambda: summarize([settled_id]))
+            self.assertEqual(refused['code'], 'service_caller_denied')
+            self.assertNotIn('activity_summary', refused)
             pinned.assert_not_called()
             history.assert_not_called()
             entry['result_uids'] = [self.uid]
@@ -387,10 +400,32 @@ class ManagedServiceClientTest(TestCase):
                 self.assertEqual(observed['activity'], {
                     'state': state, 'basis': 'guard_cgroup_sample', 'clock_id': 'clock',
                     'observed_ns': phase['observed_ns']})
+            populated = True
+            history.reset_mock()
+            observed, _ = self.exchange(managed_service_client.serve_connection, invoke=lambda:
+                summarize([settled_id, self.request_id, settled_id, stale_id, absent_id]))
+            summary = observed['activity_summary']
+            self.assertEqual((summary['status'], summary['liveness']), ('partial', 'unavailable'))
+            self.assertEqual(summary['counts'], {'active': 1, 'settling': 1, 'refused': None})
+            self.assertEqual((summary['coverage']['requested'], summary['coverage']['sampled']), (4, 2))
+            self.assertEqual(summary['primary_evidence'], {'witness': 'not_requested', 'meter': 'not_requested'})
+            self.assertEqual(summary['coverage']['first_ns'], observed['phase_observation']['observed_ns'])
+            self.assertLessEqual(summary['coverage']['first_ns'], summary['coverage']['last_ns'])
+            self.assertEqual([call.args[3] for call in history.call_args_list],
+                             [self.request_id, settled_id, stale_id, absent_id])
             stale = True
             observed, _ = self.exchange(managed_service_client.serve_connection, readback=True)
             self.assertNotIn('phase_observation', observed)
             self.assertEqual(observed['activity'], {'state': 'unknown', 'basis': 'managed_result'})
+            observed, _ = self.exchange(managed_service_client.serve_connection, invoke=lambda: summarize([absent_id]))
+            summary = observed['activity_summary']
+            self.assertEqual((summary['status'], summary['coverage']), ('unavailable', {'requested': 2, 'sampled': 0}))
+            self.assertEqual(summary['counts'], {'active': None, 'settling': None, 'refused': None})
+            with patch.dict(entry['service']['limits'], metered=True):
+                scope = ServiceScope(**entry['service'])
+                observed, _ = self.exchange(managed_service_client.serve_connection, invoke=lambda: summarize([]))
+                self.assertEqual(observed['activity_summary']['primary_evidence'],
+                                 {'witness': 'not_requested', 'meter': 'unavailable'})
 
     def test_stock_authentication_and_parent_read_do_not_reserve_or_submit_without_a_guard(self):
         host = {'profile': self.server['profile'], 'revision': self.server['revision'],

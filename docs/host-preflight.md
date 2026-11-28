@@ -407,6 +407,32 @@ Without a qualifying sample, the field is omitted. A guard's reaped
 child status and verified cleanup can appear in `provider_report` while
 the workload effect remains unknown.
 
+#### Sample activity for retained request IDs
+
+Without `--revision`, add `--summary-id` for each additional retained ID in
+the same workflow while its commissioned listener is available:
+
+```sh
+workeros managed launch-status --workflow report-writer --request-id "$id" --summary-id "$other_id"
+```
+
+JSON, YAML, and Python use `summary_ids`. Current `activity_summary` counts
+each distinct ID once, using only fresh guard observations after release.
+An occupied scope is active at the sample. An empty scope awaiting retirement
+is settling. The sample range is on one clock. It does not establish
+simultaneous activity or prove a worker effect. Partial coverage reports how
+many IDs were requested and sampled. Missing, stale, or unavailable evidence
+does not add a count, and refused totals remain unavailable. For the primary
+guarded result, `primary_evidence` distinguishes unrequested optional witness
+or meter evidence from requested evidence that is unavailable. Use
+`--revision` for the separate archive count described below.
+
+Ordinary `workeros run --json` accepts caller-owned `--stdout`, `--stderr`,
+and `--report` destinations. Managed workloads use the administrator-pinned
+stdout and stderr descriptors. Managed callers can export the result as
+described below. Managed status has no caller-selected stream or diagnostic
+log path. Its JSON result uses stdout, and CLI guidance uses stderr.
+
 #### Save a caller-owned copy of the result
 
 Use `--report FILE` on `run-approved` or `launch-status` to save a copy of
