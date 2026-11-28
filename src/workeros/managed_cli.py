@@ -394,6 +394,8 @@ def _commission_document(argv, *, acl_registrations):
                             help='match protected managed-setup and launch-executor pins without starting work')
     registered.add_argument('--provision-managed', action='store_true',
                             help='provision absent protected registrations from one approved administrator bundle')
+    registered.add_argument('--activate-guarded', action='store_true',
+                            help='apply and activate finite guarded endpoints from one approved host plan')
     args = parser.parse_args(argv)
     try:
         raw = sys.stdin.buffer.read(_LIMIT + 1)
@@ -406,7 +408,13 @@ def _commission_document(argv, *, acl_registrations):
         result = roles_cli._commission_result('refused', 'not_attempted', code='input_unavailable')
     else:
         try:
-            if args.registered_managed or args.provision_managed:
+            if args.activate_guarded:
+                from .managed_activation import activate
+
+                if acl_registrations is not None:
+                    raise roles_cli.Refusal('managed_registration_requires_appointments_without_file_acls')
+                result = activate(decode_policy(data), preview=args.preview)
+            elif args.registered_managed or args.provision_managed:
                 from . import managed_registration
                 if acl_registrations is not None:
                     raise roles_cli.Refusal('managed_registration_requires_appointments_without_file_acls')
@@ -423,8 +431,11 @@ def _commission_document(argv, *, acl_registrations):
         except (OSError, RecordError):
             result = roles_cli._commission_result('unknown', 'not_attempted' if args.preview else 'unknown',
                                                   code='commission_state_unconfirmed')
-        except ValueError:
+        except (ValueError, KeyError, TypeError):
             result = roles_cli._commission_result('refused', 'not_attempted', code='invalid_profile')
+    if 'next_action' in result:
+        print(json.dumps(result, separators=(',', ':'), sort_keys=True))
+        return 0 if result['status'] in ('configured', 'preview') else 1
     if result['status'] == 'file_acl_verified':
         result['next_action'] = ('Use managed profile-status to check this revision or '
                                  'managed revoke-profile to remove its ACLs before expiry or uninstall.')

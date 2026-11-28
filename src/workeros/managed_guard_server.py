@@ -29,7 +29,7 @@ from .managed_listeners import ORIGINALS, activation_descriptors, bind_originals
 from .managed_service import ServiceScope, limits
 from .managed_service_guard import ServiceArm, ServicePhaseObservation
 from .managed_service_parent import PlacementRefusal, _DIR, _identity, check_unit
-from .managed_service_scope import ServiceBundle, _path
+from .managed_service_scope import ServiceBundle
 from .recording import EvidenceType, LocalStore, Persistence, RecordError, RecordKey, RecordReceipt, StoragePolicy, _name
 from .roles_cli import _canonical, _fields
 from .scope_meter import _read_metric
@@ -40,6 +40,14 @@ _JOURNAL = StoragePolicy()
 _KIND = EvidenceType('guarded-service-authority', 'application/json')
 _OPERATIONS = ('read_service', 'arm_service', 'submit_service')
 _REGISTRATIONS = ('workeros-guard', 'workeros-setup', 'workeros-executor')
+
+
+def _commissioning_path(path):
+    # Also used by the admin activation command for systemd OpenFile=.
+    if (type(path) is not str or re.fullmatch(r'/[A-Za-z0-9._ /-]+', path) is None
+            or any(part in ('', '.', '..') for part in path[1:].split('/'))):
+        raise ValueError('guarded_activation_directory_invalid')
+    return path
 
 
 def _hash(value):
@@ -100,7 +108,7 @@ def _require_guard_placement(scope, deadline_ns, *, invocation_id=None):
 
 
 def _await_registration(directory, unit, deadline, held):
-    path = _path(directory)
+    path = _commissioning_path(directory)
     fd = os.open('/', _DIR)
     held.callback(os.close, fd)
     for name in path[1:].split('/'):

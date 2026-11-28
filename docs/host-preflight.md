@@ -1542,6 +1542,14 @@ pinned executor and result rights after revocation.
 
 #### Prepare a guarded commissioning bundle
 
+For one guarded workflow on an approved systemd host, use the
+[installed apply-and-activate command](guarded-walkthrough.md#apply-and-activate-one-reusable-workflow)
+with existing appointed identities, protected originals and an active
+approved slice. Optional preview starts nothing. The same administrator
+apply activates the finite endpoints for successive authorized caller
+requests. The separate commands below are for inspecting or supplying
+the descriptor bindings individually.
+
 The installed draft example builds the linked JSON objects for a guarded
 workflow from administrator-supplied inputs. Run it in the trusted WorkerOS
 environment on the target host. Have the approved worker account, exact

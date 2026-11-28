@@ -78,7 +78,133 @@ else:
 PY
 ```
 
-## Pin the guard, then preview and approve
+## Apply and activate one reusable workflow
+
+Use the installed `apply-profile --activate-guarded` path on a host with
+an existing, active systemd slice that the administrator has approved for
+this workflow. The four appointed identities, protected executable and
+original, and owner-protected socket and journal directories from the
+preparation above also need to exist. The command neither appoints users
+nor changes the permissions on those objects. For the metered option,
+the guard's delegated service domain must already have CPU and memory
+accounting available to its children. Choose `metered=0` for an explicitly
+approved unmetered workflow. If the selected meter is unavailable, apply
+stops before recording the grant.
+
+Build the administrator's draft from the approved identities, scopes and
+exact wheel and executable digests, following the draft fields in
+[Prepare a guarded commissioning bundle](host-preflight.md#prepare-a-guarded-commissioning-bundle).
+For this command omit `draft.service.parent`. The installed command pins
+the actual parent of the same systemd guard incarnation and uses that pin
+for the durable apply. The host plan has these fields.
+
+| Field | Administrator input |
+| --- | --- |
+| `version` | `1` |
+| `draft` | One guarded draft, with the exact existing holder and optional handoff witness |
+| `slice` | The name of the authorized active, non-default systemd slice |
+| `commissioning_directory` | An empty dedicated directory, owned by root with the guard's group and mode 0750 |
+| `guard_journal` | The protected journal directory of the appointed guard |
+| `originals` | The approved absolute path for each exact registered stream, keyed by `stdin`, `stdout` or `stderr` |
+
+In this example, set `slice` to the already approved active slice for this
+guest. `metered=0` shows the unmetered route. Construct the draft from the
+protected inputs created above.
+
+```sh
+metered=0
+deadline=$("$py" -I -c 'import time; print(time.monotonic_ns()+900_000_000_000)')
+expires=$(( $(date +%s) + 960 ))
+"$py" -I - "$p" "$wheel" "$wheel_sha" "$deadline" "$expires" "$metered" > "$p/spec.json" <<'PY'
+from hashlib import sha256
+import json, pwd, secrets, sys
+from pathlib import Path
+
+work, wheel, digest, until, unix_expiry, metered = sys.argv[1:]
+p = Path(work)
+owner, guard, caller, worker = (pwd.getpwnam("wo-demo-" + role)
+                                for role in ("owner", "guard", "caller", "worker"))
+root = p / "root"
+out = p / "original/output"
+st = out.stat()
+spec = {
+    "profile": "diagnostic-reports", "revision": "r1",
+    "workflow": "write-health-record", "workflow_revision": "r1", "generation": "r1",
+    "role": "health-record-writer", "principal": worker.pw_name,
+    "launcher": "local-launcher", "manager": "local-manager", "authority": "local-guard",
+    "authority_socket": str(p / "guard/guard.sock"), "authority_uid": guard.pw_uid,
+    "client_socket": str(p / "client/launch.sock"),
+    "wheel_path": wheel, "wheel_sha256": digest,
+    "executable_sha256": sha256((root / "worker").read_bytes()).hexdigest(),
+    "expires_ns": int(until), "expires_at": int(unix_expiry),
+    "operation_key": secrets.token_hex(32),
+    "run_uids": [caller.pw_uid], "result_uids": [caller.pw_uid],
+    "journal_directory": str(p / "setup-journal"),
+    "service": {
+        "root_directory": str(root), "root_device": root.stat().st_dev, "root_inode": root.stat().st_ino,
+        "executable": "/worker", "principal_gid": worker.pw_gid, "active_ms": 4000, "cleanup_ms": 5000,
+        "metered": metered == "1",
+        "descriptors": [{"slot": "stdout", "scope": "health-report", "owner_uid": st.st_uid,
+                         "mode": "write", "device": st.st_dev, "inode": st.st_ino, "fd": 3}],
+        "elevated_capabilities": [{"name": "write_health_record", "scope": "health-report", "operation": "write"}],
+    },
+    "holder": {"uid": owner.pw_uid, "socket": str(p / "holder/holder.sock")},
+    "result_observer": {"uid": owner.pw_uid, "socket": str(p / "witness/witness.sock"),
+                        "source": "protected-output-owner", "handoff": True, "effect_mode": "append",
+                        "expected_effect_sha256": sha256(b"worker ready\n").hexdigest()},
+}
+print(json.dumps(spec))
+PY
+```
+
+Use the following wrapper for the JSON document without modifying the
+protected administrator draft.
+
+```sh
+"$py" -I -c '
+import json, sys
+from pathlib import Path
+p, system_slice = Path(sys.argv[1]), sys.argv[2]
+draft = json.load(sys.stdin)
+if "parent" in draft["service"]:
+    raise SystemExit("Use the approved draft before its live guard parent is pinned")
+json.dump({"version": 1, "draft": draft, "slice": system_slice,
+           "commissioning_directory": str(p / "commission"),
+           "guard_journal": str(p / "guard-journal"),
+           "originals": {"stdout": str(p / "original/output")}}, sys.stdout)
+' "$p" "$slice" < "$p/spec.json" > "$p/approved-host.json"
+```
+
+Preview is optional and only validates local inputs. It starts no unit and
+commits no role. Apply starts the finite endpoints, verifies the durable
+role and registration pair, and opens the enrolled caller's listener last.
+It requests no workload. Run the commands from the trusted OS
+administrator shell entered above.
+
+```sh
+"$wos" managed apply-profile --activate-guarded --preview < "$p/approved-host.json"
+"$wos" managed apply-profile --activate-guarded < "$p/approved-host.json"
+```
+
+The same command accepts `--format yaml` with the same host plan and PyYAML
+installed in the trusted environment. `activation: listeners_bound` means
+the administrator can hand off to the enrolled caller. The caller uses
+`managed run-approved --workflow write-health-record --request-id ID` with
+their own fresh ID, then uses `managed launch-status` with the same ID.
+Use a new ID only for a new intended effect, after the preceding attempt
+has settled. No manual endpoint activation or administrator prompt is
+needed for that next attempt within the same approved lifetime.
+
+If apply is interrupted, check
+`workeros managed profile-status diagnostic-reports r1 --registered-managed`
+and reconcile the reported finite units and any caller's exact ID before
+another apply. A configuration receipt can remain durable when endpoint
+activation is incomplete. Do not infer that work launched or that cleanup
+completed from the apply receipt. A changed service incarnation needs a
+new approved revision. See the remaining sections for the individual
+service commands, evidence and disposal controls.
+
+## Pin the guard manually for deployment diagnostics
 
 Choose whether to meter this run before commissioning. `metered=1`
 requires CPU and memory delegation in this disposable guest. `metered=0`
@@ -86,10 +212,7 @@ leaves accounting unavailable and supports the same scoped write. There
 is no metered fallback after admission.
 
 ```sh
-metered=1
 unit=workeros-demo-guard.service
-deadline=$("$py" -I -c 'import time; print(time.monotonic_ns()+900_000_000_000)')
-expires=$(( $(date +%s) + 960 ))
 systemd-run --quiet --collect --unit "$unit" \
   --uid wo-demo-guard --gid wo-demo-guard \
   --property Type=simple --property 'Delegate=cpu memory' --property DelegateSubgroup=anchor \
@@ -147,48 +270,16 @@ and wheel. Review the draft before applying it. The preview is optional and
 does not write configuration or start a worker.
 
 ```sh
-"$py" -I - "$p" "$wheel" "$wheel_sha" "$deadline" "$expires" "$metered" > "$p/spec.json" <<'PY'
-from hashlib import sha256
-import json, pwd, secrets, sys
+"$py" -I - "$p" > "$p/pinned-spec.json" <<'PYCODE'
+import json, sys
 from pathlib import Path
-
-work, wheel, digest, until, unix_expiry, metered = sys.argv[1:]
-p = Path(work)
-owner, guard, caller, worker = (pwd.getpwnam("wo-demo-" + role)
-                                for role in ("owner", "guard", "caller", "worker"))
-root = p / "root"
-out = p / "original/output"
-st = out.stat()
-parent = json.loads((p / "parent.json").read_bytes())["parent"]
-spec = {
-    "profile": "diagnostic-reports", "revision": "r1",
-    "workflow": "write-health-record", "workflow_revision": "r1", "generation": "r1",
-    "role": "health-record-writer", "principal": worker.pw_name,
-    "launcher": "local-launcher", "manager": "local-manager", "authority": "local-guard",
-    "authority_socket": str(p / "guard/guard.sock"), "authority_uid": guard.pw_uid,
-    "client_socket": str(p / "client/launch.sock"),
-    "wheel_path": wheel, "wheel_sha256": digest,
-    "executable_sha256": sha256((root / "worker").read_bytes()).hexdigest(),
-    "expires_ns": int(until), "expires_at": int(unix_expiry),
-    "operation_key": secrets.token_hex(32),
-    "run_uids": [caller.pw_uid], "result_uids": [caller.pw_uid],
-    "journal_directory": str(p / "setup-journal"),
-    "service": {
-        "root_directory": str(root), "root_device": root.stat().st_dev, "root_inode": root.stat().st_ino,
-        "executable": "/worker", "principal_gid": worker.pw_gid, "active_ms": 4000, "cleanup_ms": 5000,
-        "metered": metered == "1", "parent": parent,
-        "descriptors": [{"slot": "stdout", "scope": "health-report", "owner_uid": st.st_uid,
-                         "mode": "write", "device": st.st_dev, "inode": st.st_ino, "fd": 3}],
-        "elevated_capabilities": [{"name": "write_health_record", "scope": "health-report", "operation": "write"}],
-    },
-    "holder": {"uid": owner.pw_uid, "socket": str(p / "holder/holder.sock")},
-    "result_observer": {"uid": owner.pw_uid, "socket": str(p / "witness/witness.sock"),
-                        "source": "protected-output-owner", "handoff": True,
-                        "expected_effect_sha256": sha256(b"worker ready\n").hexdigest()},
-}
+p = Path(sys.argv[1])
+spec = json.loads((p / "spec.json").read_bytes())
+spec["service"]["parent"] = json.loads((p / "parent.json").read_bytes())["parent"]
+spec["result_observer"].pop("effect_mode", None)
 print(json.dumps(spec))
-PY
-"$py" -I "$example/draft_guarded_profile.py" draft "$p/spec.json" > "$p/approved.json"
+PYCODE
+"$py" -I "$example/draft_guarded_profile.py" draft "$p/pinned-spec.json" > "$p/approved.json"
 "$wos" managed apply-profile --provision-managed --preview < "$p/approved.json"
 ```
 

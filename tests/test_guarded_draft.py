@@ -2,19 +2,17 @@
 
 from copy import deepcopy
 from hashlib import sha256
-import importlib.util
 import os
 from pathlib import Path
 import pwd
 import stat
-import sys
 from tempfile import TemporaryDirectory
 from time import monotonic_ns, time
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from workeros import managed_cli, managed_registration, roles_cli
+from workeros import managed_cli, managed_drafts, managed_registration, roles_cli
 
 
 class GuardedDraftTest(TestCase):
@@ -28,11 +26,7 @@ class GuardedDraftTest(TestCase):
         self.enterContext(patch.multiple(managed_cli, _CONFIG_PARENT=str(self.host), _TRUSTED_UID=uid))
         self.enterContext(patch.multiple(roles_cli, _PARENT=str(self.state), _UID=uid))
         wheel = os.environ.get('WORKEROS_TEST_WHEEL')
-        example = (Path(sys.prefix) / 'share/workeros/examples/draft_guarded_profile.py' if wheel else
-                   Path(__file__).resolve().parents[1] / 'examples/draft_guarded_profile.py')
-        spec = importlib.util.spec_from_file_location('guarded_profile_example', example)
-        self.helper = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.helper)
+        self.helper = managed_drafts
         self.enterContext(patch.object(self.helper, 'setup_clock_id', return_value='fixture-clock'))
         if wheel is None:
             wheel = root / 'test.whl'
